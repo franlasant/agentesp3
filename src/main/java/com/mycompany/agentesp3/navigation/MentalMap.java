@@ -1,0 +1,122 @@
+package com.mycompany.agentesp3.navigation;
+
+import com.mycompany.agentesp3.model.grid.GridAction;
+import com.mycompany.agentesp3.model.grid.GridBumpers;
+import com.mycompany.agentesp3.model.grid.GridPosition;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * Mapa mental espacial persistente del buscador durante toda la misión de rescate
+ * (conserva lo explorado al pasar de un reno al siguiente y hacia la cabaña).
+ *
+ * Incluye contador de obstáculos (obstacleCount) para que PathPlanner solo recalcule
+ * la heurística BFS cuando realmente aparece un muro nuevo o cambia el destino.
+ */
+public class MentalMap {
+
+    private final Map<GridPosition, CellType> cells = new HashMap<>();
+    private final Map<GridPosition, Integer> visitCounts = new HashMap<>();
+
+    private int obstacleCount = 0;
+    private int minX = Integer.MAX_VALUE;
+    private int maxX = Integer.MIN_VALUE;
+    private int minY = Integer.MAX_VALUE;
+    private int maxY = Integer.MIN_VALUE;
+
+    public void registerTarget(GridPosition target) {
+        if (target != null) {
+            expandBounds(target);
+        }
+    }
+
+    public void updateFromPerceptions(GridPosition current, GridBumpers bumpers) {
+        if (current == null) {
+            return;
+        }
+        setCell(current, CellType.FREE);
+        visitCounts.put(current, visitCounts.getOrDefault(current, 0) + 1);
+
+        if (bumpers != null) {
+            for (GridAction action : GridAction.values()) {
+                GridPosition neighbor = current.neighbor(action);
+                if (bumpers.isBlocked(action)) {
+                    setCell(neighbor, CellType.OBSTACLE);
+                } else {
+                    setCell(neighbor, CellType.FREE);
+                }
+            }
+        }
+    }
+
+    public void markObstacle(GridPosition pos) {
+        if (pos != null) {
+            setCell(pos, CellType.OBSTACLE);
+        }
+    }
+
+    private void setCell(GridPosition pos, CellType type) {
+        CellType prev = cells.put(pos, type);
+        if (type == CellType.OBSTACLE && prev != CellType.OBSTACLE) {
+            obstacleCount++;
+        } else if (type != CellType.OBSTACLE && prev == CellType.OBSTACLE) {
+            obstacleCount = Math.max(0, obstacleCount - 1);
+        }
+        expandBounds(pos);
+    }
+
+    private void expandBounds(GridPosition pos) {
+        if (pos.getX() < minX) minX = pos.getX();
+        if (pos.getX() > maxX) maxX = pos.getX();
+        if (pos.getY() < minY) minY = pos.getY();
+        if (pos.getY() > maxY) maxY = pos.getY();
+    }
+
+    public CellType getCellType(GridPosition pos) {
+        return cells.getOrDefault(pos, CellType.UNKNOWN);
+    }
+
+    public boolean isTransitable(GridPosition pos) {
+        return getCellType(pos) != CellType.OBSTACLE;
+    }
+
+    public boolean isKnownFree(GridPosition pos) {
+        return getCellType(pos) == CellType.FREE;
+    }
+
+    public boolean isFrontier(GridPosition pos) {
+        return isKnownFree(pos) && getVisitCount(pos) == 0 && countUnknownNeighbors(pos) > 0;
+    }
+
+    public int countUnknownNeighbors(GridPosition pos) {
+        int count = 0;
+        for (GridAction action : GridAction.values()) {
+            if (getCellType(pos.neighbor(action)) == CellType.UNKNOWN) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    public int getVisitCount(GridPosition pos) {
+        return visitCounts.getOrDefault(pos, 0);
+    }
+
+    public int getObstacleCount() {
+        return obstacleCount;
+    }
+
+    public int getMinX() { return minX == Integer.MAX_VALUE ? 0 : minX; }
+    public int getMaxX() { return maxX == Integer.MIN_VALUE ? 0 : maxX; }
+    public int getMinY() { return minY == Integer.MAX_VALUE ? 0 : minY; }
+    public int getMaxY() { return maxY == Integer.MIN_VALUE ? 0 : maxY; }
+
+    public Map<GridPosition, CellType> getKnownCells() {
+        return Collections.unmodifiableMap(cells);
+    }
+
+    public Map<GridPosition, Integer> getVisitCounts() {
+        return Collections.unmodifiableMap(visitCounts);
+    }
+}

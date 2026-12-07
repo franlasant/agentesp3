@@ -1,0 +1,145 @@
+package com.mycompany.agentesp3.agents;
+
+import com.mycompany.agentesp3.api.RescueBackend;
+import com.mycompany.agentesp3.model.RescueObjective;
+import com.mycompany.agentesp3.model.RunControl;
+import com.mycompany.agentesp3.model.grid.GridAction;
+import com.mycompany.agentesp3.model.grid.GridBumpers;
+import com.mycompany.agentesp3.model.grid.GridEnergy;
+import com.mycompany.agentesp3.model.grid.GridPosition;
+import com.mycompany.agentesp3.navigation.MentalMap;
+import com.mycompany.agentesp3.navigation.PathPlanner;
+import com.mycompany.agentesp3.protocol.RescueProtocol;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * Contexto compartido en la JVM entre los 4 agentes locales de una misión de rescate.
+ * Suministra el backend activo (DBA Lab o Mock), los nombres locales JADE de los pares
+ * y los hooks de observabilidad para la GUI Swing y los tests de integración.
+ */
+public final class MissionContext {
+
+    public interface Observer {
+        default void onAgentState(String agentRole, String state, String detail) {}
+        default void onRunUpdated(long runId, RunControl control) {}
+        default void onObjectiveUpdated(RescueObjective objective, int rescuedCount) {}
+        default void onGridStep(MentalMap mentalMap, GridPosition current, RescueObjective target,
+                                GridBumpers bumpers, GridEnergy energy, int steps,
+                                PathPlanner planner, List<GridPosition> rescuedPositions) {}
+        default void onMissionFinished(boolean success, String summary, RunControl finalControl) {}
+    }
+
+    private static volatile MissionContext activeInstance;
+
+    private final RescueBackend backend;
+    private final String santaName;
+    private final String buscadorName;
+    private final String rudolphName;
+    private final String elfoName;
+    private volatile Observer observer;
+
+    private final CountDownLatch completionLatch = new CountDownLatch(1);
+    private final AtomicReference<Boolean> missionSucceeded = new AtomicReference<>(null);
+    private final AtomicReference<String> finalSummary = new AtomicReference<>("");
+    private final AtomicReference<RunControl> finalControl = new AtomicReference<>(null);
+    private volatile int totalSteps = 0;
+    private volatile int totalRescued = 0;
+
+    public MissionContext(RescueBackend backend, String santaName, String buscadorName,
+                          String rudolphName, String elfoName) {
+        this.backend = Objects.requireNonNull(backend, "RescueBackend no puede ser nulo");
+        this.santaName = santaName != null ? santaName : RescueProtocol.AGENT_SANTA;
+        this.buscadorName = buscadorName != null ? buscadorName : RescueProtocol.AGENT_BUSCADOR;
+        this.rudolphName = rudolphName != null ? rudolphName : RescueProtocol.AGENT_RUDOLPH;
+        this.elfoName = elfoName != null ? elfoName : RescueProtocol.AGENT_ELFO;
+    }
+
+    public static MissionContext createDefault(RescueBackend backend, String suffix) {
+        String s = (suffix == null || suffix.isBlank()) ? "" : ("_" + suffix.trim());
+        MissionContext ctx = new MissionContext(
+                backend,
+                RescueProtocol.AGENT_SANTA + s,
+                RescueProtocol.AGENT_BUSCADOR + s,
+                RescueProtocol.AGENT_RUDOLPH + s,
+                RescueProtocol.AGENT_ELFO + s
+        );
+        activeInstance = ctx;
+        return ctx;
+    }
+
+    public static MissionContext getActive() {
+        return activeInstance;
+    }
+
+    public static void setActive(MissionContext ctx) {
+        activeInstance = ctx;
+    }
+
+    public RescueBackend getBackend() { return backend; }
+    public String getSantaName() { return santaName; }
+    public String getBuscadorName() { return buscadorName; }
+    public String getRudolphName() { return rudolphName; }
+    public String getElfoName() { return elfoName; }
+
+    public void setObserver(Observer observer) {
+        this.observer = observer;
+    }
+
+    public void notifyAgentState(String agentRole, String state, String detail) {
+        Observer obs = this.observer;
+        if (obs != null) {
+            obs.onAgentState(agentRole, state, detail);
+        }
+    }
+
+    public void notifyRunUpdated(long runId, RunControl control) {
+        Observer obs = this.observer;
+        if (obs != null) {
+            obs.onRunUpdated(runId, control);
+        }
+    }
+
+    public void notifyObjectiveUpdated(RescueObjective objective, int rescuedCount) {
+        this.totalRescued = rescuedCount;
+        Observer obs = this.observer;
+        if (obs != null) {
+            obs.onObjectiveUpdated(objective, rescuedCount);
+        }
+    }
+
+    public void notifyGridStep(MentalMap mentalMap, GridPosition current, RescueObjective target,
+                               GridBumpers bumpers, GridEnergy energy, int steps,
+                               PathPlanner planner, List<GridPosition> rescuedPositions) {
+        this.totalSteps = steps;
+        Observer obs = this.observer;
+        if (obs != null) {
+            obs.onGridStep(mentalMap, current, target, bumpers, energy, steps, planner, rescuedPositions);
+        }
+    }
+
+    public void markMissionFinished(boolean success, String summary, RunControl control) {
+        if (missionSucceeded.compareAndSet(null, success)) {
+            finalSummary.set(summary != null ? summary : "");
+            finalControl.set(control);
+            Observer obs = this.observer;
+            if (obs != null) {
+                obs.onMissionFinished(success, summary, control);
+            }
+            completionLatch.countDown();
+        }
+    }
+
+    public boolean awaitCompletion(long timeout, TimeUnit unit) throws InterruptedException {
+        return completionLatch.await(timeout, unit);
+    }
+
+    public Boolean getMissionSucceeded() { return missionSucceeded.get(); }
+    public String getFinalSummary() { return finalSummary.get(); }
+    public RunControl getFinalControl() { return finalControl.get(); }
+    public int getTotalSteps() { return totalSteps; }
+    public int getTotalRescued() { return totalRescued; }
+}

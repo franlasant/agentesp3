@@ -1,0 +1,24 @@
+target/
+*.class
+*.jar
+*.war
+*.ear
+
+# Credenciales y archivos sensibles (NUNCA subir tokens a GitHub)
+config.properties
+.env
+*.token
+.active_run_id
+
+# Archivos temporales de JADE y NetBeans
+APDescription.txt
+MTPs-Main-Container.txt
+.netbeans/
+nbproject/private/
+.vscode/
+.idea/
+*.iml
+
+# Logs de ejecuciones y pruebas
+logs_runs/
+*.log

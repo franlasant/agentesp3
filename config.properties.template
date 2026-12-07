@@ -1,0 +1,10 @@
+# Plantilla de configuración de conexión con DBA Lab (Práctica 3 - Rescate en Grid)
+# IMPORTANTE: Copia este archivo como 'config.properties' e introduce tu token personal.
+# Nunca subas 'config.properties' ni compartas tu token (está excluido en .gitignore).
+
+DBA_LAB_URL=http://orca.ugr.es:8080
+DBA_TOKEN=<INSERTAR_TOKEN_DBALAB>
+
+# Retardo mínimo obligatorio entre peticiones en milisegundos (al menos 500 ms = 0.5 s).
+# Protege la CPU del servidor DBA Lab y evita respuestas 409 RUN_BUSY entre agentes.
+DBA_REQUEST_DELAY_MS=500

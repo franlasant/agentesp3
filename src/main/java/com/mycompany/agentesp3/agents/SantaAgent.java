@@ -107,6 +107,13 @@ public class SantaAgent extends Agent {
             }
             AclLogger.logReceive(getLocalName(), msg);
 
+            if (msg.getPerformative() == ACLMessage.CANCEL || msg.getPerformative() == ACLMessage.FAILURE) {
+                updateState("ABORTADO", "El buscador canceló antes de validar: " + msg.getContent());
+                finished = true;
+                myAgent.doDelete();
+                return;
+            }
+
             if (msg.getPerformative() != ACLMessage.PROPOSE || !RescueProtocol.isToSanta(msg.getContent())) {
                 ACLMessage reply = msg.createReply(ACLMessage.NOT_UNDERSTOOD);
                 reply.setContent(RescueProtocol.wrapFromSanta("Invalid proposal format."));
@@ -126,7 +133,7 @@ public class SantaAgent extends Agent {
                 RunControl valCtrl = backend.santaValidate(activeRunId);
                 context.notifyRunUpdated(activeRunId, valCtrl);
 
-                if (valCtrl.isActive()) {
+                if (valCtrl.isActive() && valCtrl.isApplied()) {
                     ACLMessage accept = msg.createReply(ACLMessage.ACCEPT_PROPOSAL);
                     accept.setContent(RescueProtocol.wrapFromSanta("Accepted runId=" + activeRunId + "."));
                     AclLogger.logSend(getLocalName(), accept);
@@ -184,7 +191,7 @@ public class SantaAgent extends Agent {
                 RunControl deliverCtrl = backend.santaDeliver(activeRunId);
                 context.notifyRunUpdated(activeRunId, deliverCtrl);
 
-                if (deliverCtrl.isSucceeded()) {
+                if (deliverCtrl.isSucceeded() && deliverCtrl.isApplied()) {
                     ACLMessage cheer = msg.createReply(ACLMessage.INFORM);
                     // Regla explícita de Pr3.pdf: "HoHoHo!" SIN expresiones de inicio ni fin
                     cheer.setContent(RescueProtocol.SANTA_FINAL_CHEER);

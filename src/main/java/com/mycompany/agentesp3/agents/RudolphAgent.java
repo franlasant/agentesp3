@@ -111,8 +111,8 @@ public class RudolphAgent extends Agent {
                 updateState("ACTIVANDO_OBJETIVO", "grid.rescue.next-objective (FIRST)");
                 RunControl ctrl = backend.rudolphActivateFirst(runId);
                 context.notifyRunUpdated(runId, ctrl);
-                if (ctrl.isTerminal()) {
-                    sendFailure(msg, "Run terminado al activar primer objetivo: " + ctrl.getReasonCode());
+                if (ctrl.isTerminal() || !ctrl.isApplied()) {
+                    sendFailure(msg, "Error al activar primer objetivo (" + ctrl.getActionStatus() + "): " + ctrl.getReasonCode());
                     finished = true;
                     myAgent.doDelete();
                     return;
@@ -171,8 +171,9 @@ public class RudolphAgent extends Agent {
                 updateState("CONFIRMANDO", "grid.rescue.next-objective (CONFIRM id=" + objectiveId + ")");
                 RunControl ctrl = backend.rudolphConfirmAndAdvance(runId, objectiveId);
                 context.notifyRunUpdated(runId, ctrl);
-                if (ctrl.isTerminal()) {
-                    sendFailure(msg, "Run terminado al confirmar reno #" + objectiveId + ": " + ctrl.getReasonCode());
+                if (ctrl.isTerminal() || !ctrl.isApplied()) {
+                    sendFailure(msg, "Error al confirmar reno #" + objectiveId
+                            + " (" + ctrl.getActionStatus() + "): " + ctrl.getReasonCode());
                     finished = true;
                     myAgent.doDelete();
                     return;

@@ -4,6 +4,8 @@ import com.mycompany.agentesp3.model.RescueChallengeInfo;
 import com.mycompany.agentesp3.model.RescueObjective;
 import com.mycompany.agentesp3.model.RunControl;
 import com.mycompany.agentesp3.model.grid.GridAction;
+import com.mycompany.agentesp3.model.grid.GridBumpers;
+import com.mycompany.agentesp3.model.grid.GridEnergy;
 import com.mycompany.agentesp3.model.grid.GridPosition;
 import com.mycompany.agentesp3.model.grid.GridState;
 import java.util.function.Consumer;
@@ -31,6 +33,15 @@ public interface RescueBackend {
 
     // Operaciones de PRINCIPAL (Buscador)
     GridState principalReadSensors(long runId, GridPosition currentTarget) throws DbaException;
+
+    default GridState principalReadSensorsSelective(
+            long runId, GridPosition currentTarget,
+            GridPosition cachedPosition, GridBumpers cachedBumpers, GridEnergy cachedEnergy,
+            RunControl fallbackControl,
+            boolean readPosition, boolean readBumpers, boolean readEnergy) throws DbaException {
+        return principalReadSensors(runId, currentTarget);
+    }
+
     RunControl principalMove(long runId, GridAction action) throws DbaException;
 
     // Control del run

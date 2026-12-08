@@ -76,6 +76,14 @@ public class RunControl {
         return runStatus == RunStatus.SUCCEEDED;
     }
 
+    public boolean isApplied() {
+        return "APPLIED".equalsIgnoreCase(actionStatus);
+    }
+
+    public boolean isRejected() {
+        return "REJECTED".equalsIgnoreCase(actionStatus);
+    }
+
     @Override
     public String toString() {
         return String.format("RunControl[runId=%d, status=%s, reason=%s, action=%s, actionId=%d]",

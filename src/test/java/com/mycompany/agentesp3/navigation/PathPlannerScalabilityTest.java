@@ -3,6 +3,7 @@ package com.mycompany.agentesp3.navigation;
 import com.mycompany.agentesp3.model.grid.GridAction;
 import com.mycompany.agentesp3.model.grid.GridBumpers;
 import com.mycompany.agentesp3.model.grid.GridPosition;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -78,6 +79,90 @@ public class PathPlannerScalabilityTest {
         assertTrue(current.manhattanDistance(target) < start.manhattanDistance(target) - 180,
                 "Debe avanzar de forma directa hacia la meta rodeando el muro local");
         assertTrue(elapsedMs < 1000, "200 pasos en M3 10.000x10.000 deben tardar < 1s (tardó " + elapsedMs + " ms)");
+    }
+
+    public void testLargeConcaveUWallNoPingPongInManhattanMode() {
+        MentalMap map = new MentalMap();
+        PathPlanner planner = new PathPlanner();
+
+        GridPosition start = new GridPosition(500, 500);
+        GridPosition target = new GridPosition(300, 500);
+        map.registerTarget(new GridPosition(9990, 9990));
+
+        Set<GridPosition> uWall = new HashSet<>();
+        for (int y = 420; y <= 580; y++) {
+            uWall.add(new GridPosition(450, y));
+        }
+        for (int x = 450; x <= 510; x++) {
+            uWall.add(new GridPosition(x, 420));
+            uWall.add(new GridPosition(x, 580));
+        }
+
+        long t0 = System.currentTimeMillis();
+        GridPosition current = start;
+        int steps = 0;
+        while (!current.equals(target) && steps < 1000) {
+            GridBumpers bumpers = senseBumpers(current, 10000, 10000, uWall);
+            map.updateFromPerceptions(current, bumpers);
+            Optional<GridAction> act = planner.findNextAction(current, target, map);
+            assertTrue(act.isPresent(), "Debe existir ruta bordeando muro en U");
+            assertTrue(bumpers.isSafe(act.get()), "Nunca debe colisionar contra muro en U");
+            current = current.neighbor(act.get());
+            steps++;
+        }
+        long elapsedMs = System.currentTimeMillis() - t0;
+
+        assertTrue(!planner.isBfsHeuristicActive(), "Debe mantenerse en modo Manhattan O(1)");
+        assertTrue(current.equals(target), "Debe alcanzar el objetivo tras rodear el muro en U");
+        assertTrue(steps < 650, "Debe rodear el muro en U sin ping-pong (pasos=" + steps + ")");
+        assertTrue(planner.getTotalExpandedNodes() < 15_000,
+                "Nodos A* acotados sin efecto cortacésped (nodos=" + planner.getTotalExpandedNodes() + ")");
+        assertTrue(elapsedMs < 1000, "Rodeo en U debe tardar < 1s (tardó " + elapsedMs + " ms)");
+    }
+
+    public void testDoubleConcaveWallsInManhattanMode() {
+        MentalMap map = new MentalMap();
+        PathPlanner planner = new PathPlanner();
+
+        GridPosition start = new GridPosition(600, 500);
+        GridPosition target = new GridPosition(200, 500);
+        map.registerTarget(new GridPosition(9990, 9990));
+
+        Set<GridPosition> walls = new HashSet<>();
+        // Primer muro en U en x=500..540
+        for (int y = 440; y <= 560; y++) {
+            walls.add(new GridPosition(500, y));
+        }
+        for (int x = 500; x <= 540; x++) {
+            walls.add(new GridPosition(x, 440));
+            walls.add(new GridPosition(x, 560));
+        }
+        // Segundo muro en U en x=320..360
+        for (int y = 450; y <= 550; y++) {
+            walls.add(new GridPosition(320, y));
+        }
+        for (int x = 320; x <= 360; x++) {
+            walls.add(new GridPosition(x, 450));
+            walls.add(new GridPosition(x, 550));
+        }
+
+        GridPosition current = start;
+        int steps = 0;
+        while (!current.equals(target) && steps < 1500) {
+            GridBumpers bumpers = senseBumpers(current, 10000, 10000, walls);
+            map.updateFromPerceptions(current, bumpers);
+            Optional<GridAction> act = planner.findNextAction(current, target, map);
+            assertTrue(act.isPresent(), "Debe existir ruta atravesando dos muros en U");
+            assertTrue(bumpers.isSafe(act.get()), "Nunca debe colisionar contra los muros en U");
+            current = current.neighbor(act.get());
+            steps++;
+        }
+
+        assertTrue(!planner.isBfsHeuristicActive(), "Debe mantenerse en modo Manhattan O(1)");
+        assertTrue(current.equals(target), "Debe alcanzar el objetivo tras superar ambos muros en U");
+        assertTrue(steps < 950, "Debe superar ambos muros en U sin ping-pong (pasos=" + steps + ")");
+        assertTrue(planner.getTotalExpandedNodes() < 15_000,
+                "Nodos A* mínimos gracias a DistBug (nodos=" + planner.getTotalExpandedNodes() + ")");
     }
 
     private GridBumpers senseBumpers(GridPosition pos, int width, int height, Set<GridPosition> walls) {

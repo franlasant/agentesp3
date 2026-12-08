@@ -112,6 +112,18 @@ public class MentalMap {
     public int getMinY() { return minY == Integer.MAX_VALUE ? 0 : minY; }
     public int getMaxY() { return maxY == Integer.MIN_VALUE ? 0 : maxY; }
 
+    public GridBumpers getCachedBumpers(GridPosition pos) {
+        if (pos == null || countUnknownNeighbors(pos) > 0) {
+            return null;
+        }
+        return new GridBumpers(
+                !isKnownFree(pos.neighbor(GridAction.MOVE_NORTH)),
+                !isKnownFree(pos.neighbor(GridAction.MOVE_EAST)),
+                !isKnownFree(pos.neighbor(GridAction.MOVE_SOUTH)),
+                !isKnownFree(pos.neighbor(GridAction.MOVE_WEST))
+        );
+    }
+
     public Map<GridPosition, CellType> getKnownCells() {
         return Collections.unmodifiableMap(cells);
     }

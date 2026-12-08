@@ -97,7 +97,7 @@ public class Main {
                 }
             }
 
-            RescueChallengeInfo selected = client.resolveRescueChallenge(arg2);
+            RescueChallengeInfo selected = client.resolveRescueChallenge(challenges, arg2);
             if (selected == null) {
                 System.err.println("No se encontró ningún reto RESCUE que coincida con: " + arg2);
                 return;

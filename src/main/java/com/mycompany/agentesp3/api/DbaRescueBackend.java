@@ -5,6 +5,8 @@ import com.mycompany.agentesp3.model.RescueObjective;
 import com.mycompany.agentesp3.model.RescueRole;
 import com.mycompany.agentesp3.model.RunControl;
 import com.mycompany.agentesp3.model.grid.GridAction;
+import com.mycompany.agentesp3.model.grid.GridBumpers;
+import com.mycompany.agentesp3.model.grid.GridEnergy;
 import com.mycompany.agentesp3.model.grid.GridPosition;
 import com.mycompany.agentesp3.model.grid.GridState;
 import java.util.Objects;
@@ -74,6 +76,18 @@ public class DbaRescueBackend implements RescueBackend {
     @Override
     public GridState principalReadSensors(long runId, GridPosition currentTarget) throws DbaException {
         return client.principalReadSensors(runId, principalTypeId, principalHasEnergy, currentTarget);
+    }
+
+    @Override
+    public GridState principalReadSensorsSelective(
+            long runId, GridPosition currentTarget,
+            GridPosition cachedPosition, GridBumpers cachedBumpers, GridEnergy cachedEnergy,
+            RunControl fallbackControl,
+            boolean readPosition, boolean readBumpers, boolean readEnergy) throws DbaException {
+        return client.principalReadSensorsSelective(
+                runId, principalTypeId, principalHasEnergy, currentTarget,
+                cachedPosition, cachedBumpers, cachedEnergy, fallbackControl,
+                readPosition, readBumpers, readEnergy);
     }
 
     @Override

@@ -32,8 +32,8 @@ public class PathPlanner {
 
     private static final int UNREACHABLE = Integer.MAX_VALUE / 4;
 
-    /** Límite de área del rectángulo para ejecutar BFS (160.000 celdas ~= 400x400). */
-    private static final long BFS_MAX_BOUNDING_AREA = 160_000L;
+    /** Límite de área del rectángulo para ejecutar BFS (40.000 celdas ~= 200x200). */
+    private static final long BFS_MAX_BOUNDING_AREA = 40_000L;
 
     private final Queue<GridAction> currentPlan = new ArrayDeque<>();
     private GridPosition expectedPosition = null;
@@ -50,6 +50,13 @@ public class PathPlanner {
     private int cachedObstacleCount = -1;
     private int cachedMinX, cachedMaxX, cachedMinY, cachedMaxY;
 
+    // Escape DistBug (seguimiento de pared con mano fija) para modo Manhattan (M2/M3)
+    private boolean wallFollowActive = false;
+    private boolean wallFollowLeftHand = true;
+    private GridAction wallFollowDir = null;
+    private int wallFollowBestH = Integer.MAX_VALUE;
+    private final Set<String> wallFollowVisitedStates = new HashSet<>();
+
     private static final class SearchNode implements Comparable<SearchNode> {
         final GridPosition position;
         final SearchNode parent;
@@ -62,13 +69,13 @@ public class PathPlanner {
         final long sequenceOrder;
 
         SearchNode(GridPosition position, SearchNode parent, GridAction actionFromParent,
-                   int g, int h, int visits, int unknownNeighbors, long sequenceOrder) {
+                   int g, int h, int f, int visits, int unknownNeighbors, long sequenceOrder) {
             this.position = position;
             this.parent = parent;
             this.actionFromParent = actionFromParent;
             this.g = g;
             this.h = h;
-            this.f = g + h;
+            this.f = f;
             this.visits = visits;
             this.unknownNeighbors = unknownNeighbors;
             this.sequenceOrder = sequenceOrder;
@@ -95,6 +102,7 @@ public class PathPlanner {
         if (start == null || target == null || mentalMap == null || start.equals(target)) {
             currentPlan.clear();
             expectedPosition = null;
+            resetWallFollow();
             return Optional.empty();
         }
 
@@ -102,6 +110,7 @@ public class PathPlanner {
         if (!target.equals(activeTarget)) {
             currentPlan.clear();
             expectedPosition = null;
+            resetWallFollow();
             activeTarget = target;
             mentalMap.registerTarget(target);
         }
@@ -122,12 +131,37 @@ public class PathPlanner {
 
         // Preparar/actualizar la heurística (BFS cacheado si cabe en memoria, Manhattan si es mapa masivo)
         ensureHeuristicReady(target, mentalMap);
+        if (bfsActive && wallFollowActive) {
+            resetWallFollow();
+        }
 
-        // 2. Avance directo O(1) hacia el objetivo adyacente o una frontera que reduce h en 1
-        GridAction directAction = findDirectForwardFrontier(start, target, mentalMap);
-        if (directAction != null) {
-            expectedPosition = start.neighbor(directAction);
-            return Optional.of(directAction);
+        // 2. En mapas masivos (modo Manhattan): DistBug para rodear muros cóncavos sin efecto cortacésped
+        if (!bfsActive) {
+            if (wallFollowActive) {
+                Optional<GridAction> wfAction = stepWallFollow(start, target, mentalMap);
+                if (wfAction.isPresent()) {
+                    return wfAction;
+                }
+            } else {
+                GridAction directAction = findDirectForwardFrontier(start, target, mentalMap);
+                if (directAction != null) {
+                    expectedPosition = start.neighbor(directAction);
+                    return Optional.of(directAction);
+                }
+                if (allReducingDirectionsBlocked(start, target, mentalMap)) {
+                    Optional<GridAction> started = startWallFollow(start, target, mentalMap);
+                    if (started.isPresent()) {
+                        return started;
+                    }
+                }
+            }
+        } else {
+            // 2b. Avance directo O(1) hacia el objetivo adyacente o una frontera que reduce h en 1
+            GridAction directAction = findDirectForwardFrontier(start, target, mentalMap);
+            if (directAction != null) {
+                expectedPosition = start.neighbor(directAction);
+                return Optional.of(directAction);
+            }
         }
 
         // 3. Planificar con A* sobre el grafo conocido (solo celdas FREE)
@@ -164,8 +198,9 @@ public class PathPlanner {
         Map<GridPosition, Integer> bestG = new HashMap<>();
 
         long seqCounter = 0;
+        int rootH = h(start, target);
         SearchNode root = new SearchNode(
-                start, null, null, 0, h(start, target),
+                start, null, null, 0, rootH, computeF(0, rootH),
                 mentalMap.getVisitCount(start),
                 mentalMap.countUnknownNeighbors(start),
                 seqCounter++
@@ -200,6 +235,7 @@ public class PathPlanner {
                     int heuristic = h(neighborPos, target);
                     SearchNode neighborNode = new SearchNode(
                             neighborPos, current, action, tentativeG, heuristic,
+                            computeF(tentativeG, heuristic),
                             mentalMap.getVisitCount(neighborPos),
                             mentalMap.countUnknownNeighbors(neighborPos),
                             seqCounter++
@@ -310,6 +346,10 @@ public class PathPlanner {
         }
     }
 
+    private int computeF(int g, int h) {
+        return bfsActive ? (g + h) : (3 * g + 2 * h);
+    }
+
     private int h(GridPosition position, GridPosition target) {
         if (!bfsActive) {
             return position.manhattanDistance(target);
@@ -321,6 +361,182 @@ public class PathPlanner {
         currentPlan.clear();
         expectedPosition = null;
         cachedObstacleCount = -1;
+        resetWallFollow();
+    }
+
+    private void resetWallFollow() {
+        wallFollowActive = false;
+        wallFollowLeftHand = true;
+        wallFollowDir = null;
+        wallFollowBestH = Integer.MAX_VALUE;
+        wallFollowVisitedStates.clear();
+    }
+
+    private boolean allReducingDirectionsBlocked(GridPosition start, GridPosition target, MentalMap mentalMap) {
+        int curH = start.manhattanDistance(target);
+        boolean hasReducing = false;
+        for (GridAction action : GridAction.values()) {
+            GridPosition neighbor = start.neighbor(action);
+            if (neighbor.manhattanDistance(target) < curH) {
+                hasReducing = true;
+                if (mentalMap.isKnownFree(neighbor)) {
+                    return false;
+                }
+            }
+        }
+        return hasReducing;
+    }
+
+    private Optional<GridAction> startWallFollow(GridPosition start, GridPosition target, MentalMap mentalMap) {
+        int curH = start.manhattanDistance(target);
+        List<GridAction> blockedReducing = new ArrayList<>(2);
+        for (GridAction action : GridAction.values()) {
+            GridPosition neighbor = start.neighbor(action);
+            if (neighbor.manhattanDistance(target) < curH && !mentalMap.isKnownFree(neighbor)) {
+                blockedReducing.add(action);
+            }
+        }
+        if (blockedReducing.isEmpty()) {
+            return Optional.empty();
+        }
+
+        GridAction chosenDir = null;
+        boolean chosenLeftHand = true;
+        int bestScore = Integer.MIN_VALUE;
+
+        for (GridAction blockedDir : blockedReducing) {
+            GridAction[] candidates = {turnRight(blockedDir), turnLeft(blockedDir)};
+            boolean[] leftHands = {true, false};
+            for (int i = 0; i < 2; i++) {
+                GridAction cand = candidates[i];
+                GridPosition nextPos = start.neighbor(cand);
+                if (!mentalMap.isKnownFree(nextPos)) {
+                    continue;
+                }
+                int score = (mentalMap.isFrontier(nextPos) ? 1000 : 0)
+                        - mentalMap.getVisitCount(nextPos) * 10
+                        + (leftHands[i] ? 1 : 0);
+                if (score > bestScore) {
+                    bestScore = score;
+                    chosenDir = cand;
+                    chosenLeftHand = leftHands[i];
+                }
+            }
+        }
+
+        if (chosenDir == null) {
+            GridAction fallback = opposite(blockedReducing.get(0));
+            if (!mentalMap.isKnownFree(start.neighbor(fallback))) {
+                return Optional.empty();
+            }
+            chosenDir = fallback;
+            chosenLeftHand = true;
+        }
+
+        wallFollowActive = true;
+        wallFollowLeftHand = chosenLeftHand;
+        wallFollowDir = chosenDir;
+        wallFollowBestH = curH;
+        wallFollowVisitedStates.clear();
+        wallFollowVisitedStates.add(wallFollowKey(start, chosenDir));
+        expectedPosition = start.neighbor(chosenDir);
+        return Optional.of(chosenDir);
+    }
+
+    private Optional<GridAction> stepWallFollow(GridPosition start, GridPosition target, MentalMap mentalMap) {
+        // 1. Si el objetivo es adyacente, salir inmediatamente hacia él
+        for (GridAction action : GridAction.values()) {
+            GridPosition neighbor = start.neighbor(action);
+            if (neighbor.equals(target) && mentalMap.isKnownFree(neighbor)) {
+                resetWallFollow();
+                expectedPosition = neighbor;
+                return Optional.of(action);
+            }
+        }
+
+        // 2. Condición de salida DistBug: algún vecino libre reduce estrictamente wallFollowBestH
+        GridAction exitAction = null;
+        int bestExitH = wallFollowBestH;
+        int bestExitUnknown = -1;
+        for (GridAction action : GridAction.values()) {
+            GridPosition neighbor = start.neighbor(action);
+            if (!mentalMap.isKnownFree(neighbor)) {
+                continue;
+            }
+            int nh = neighbor.manhattanDistance(target);
+            if (nh < bestExitH) {
+                bestExitH = nh;
+                bestExitUnknown = mentalMap.countUnknownNeighbors(neighbor);
+                exitAction = action;
+            } else if (nh == bestExitH && exitAction != null) {
+                int unk = mentalMap.countUnknownNeighbors(neighbor);
+                boolean curFront = mentalMap.isFrontier(neighbor);
+                boolean bestFront = mentalMap.isFrontier(start.neighbor(exitAction));
+                if ((curFront && !bestFront) || (curFront == bestFront && unk > bestExitUnknown)) {
+                    bestExitUnknown = unk;
+                    exitAction = action;
+                }
+            }
+        }
+        if (exitAction != null) {
+            resetWallFollow();
+            expectedPosition = start.neighbor(exitAction);
+            return Optional.of(exitAction);
+        }
+
+        // 3. Regla de la mano en la pared
+        GridAction[] order = wallFollowLeftHand
+                ? new GridAction[]{turnLeft(wallFollowDir), wallFollowDir, turnRight(wallFollowDir), opposite(wallFollowDir)}
+                : new GridAction[]{turnRight(wallFollowDir), wallFollowDir, turnLeft(wallFollowDir), opposite(wallFollowDir)};
+
+        for (GridAction candidate : order) {
+            GridPosition nextPos = start.neighbor(candidate);
+            if (!mentalMap.isKnownFree(nextPos)) {
+                continue;
+            }
+            if (!wallFollowVisitedStates.add(wallFollowKey(start, candidate))) {
+                // Bucle completo de 360°: salir a A* sobre el mapa conocido
+                resetWallFollow();
+                return Optional.empty();
+            }
+            wallFollowDir = candidate;
+            expectedPosition = nextPos;
+            return Optional.of(candidate);
+        }
+
+        resetWallFollow();
+        return Optional.empty();
+    }
+
+    private static String wallFollowKey(GridPosition pos, GridAction dir) {
+        return pos.getX() + "," + pos.getY() + "," + dir.ordinal();
+    }
+
+    private static GridAction turnRight(GridAction a) {
+        return switch (a) {
+            case MOVE_NORTH -> GridAction.MOVE_EAST;
+            case MOVE_EAST -> GridAction.MOVE_SOUTH;
+            case MOVE_SOUTH -> GridAction.MOVE_WEST;
+            case MOVE_WEST -> GridAction.MOVE_NORTH;
+        };
+    }
+
+    private static GridAction turnLeft(GridAction a) {
+        return switch (a) {
+            case MOVE_NORTH -> GridAction.MOVE_WEST;
+            case MOVE_WEST -> GridAction.MOVE_SOUTH;
+            case MOVE_SOUTH -> GridAction.MOVE_EAST;
+            case MOVE_EAST -> GridAction.MOVE_NORTH;
+        };
+    }
+
+    private static GridAction opposite(GridAction a) {
+        return switch (a) {
+            case MOVE_NORTH -> GridAction.MOVE_SOUTH;
+            case MOVE_SOUTH -> GridAction.MOVE_NORTH;
+            case MOVE_EAST -> GridAction.MOVE_WEST;
+            case MOVE_WEST -> GridAction.MOVE_EAST;
+        };
     }
 
     public List<GridAction> getRemainingPlan() {

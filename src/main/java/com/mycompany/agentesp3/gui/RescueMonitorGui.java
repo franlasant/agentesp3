@@ -110,6 +110,8 @@ public class RescueMonitorGui extends JFrame implements MissionContext.Observer,
     private List<GridPosition> rescuedPositions = List.of();
     private List<GridAction> plannedActions = List.of();
     private int initialEnergy = -1;
+    private static final long GUI_MIN_REFRESH_MS = 200L;
+    private volatile long lastGuiUpdateMs = 0L;
 
     public static RescueMonitorGui createAndAttach(MissionContext context, String title) {
         if (GraphicsEnvironment.isHeadless()
@@ -429,12 +431,46 @@ public class RescueMonitorGui extends JFrame implements MissionContext.Observer,
     public void onGridStep(MentalMap mentalMap, GridPosition current, RescueObjective target,
                            GridBumpers bumpers, GridEnergy energy, int steps,
                            PathPlanner planner, List<GridPosition> rescued) {
-        Map<GridPosition, CellType> cellsCopy = new HashMap<>(mentalMap.getKnownCells());
-        Map<GridPosition, Integer> visitsCopy = new HashMap<>(mentalMap.getVisitCounts());
+        long now = System.currentTimeMillis();
+        boolean atTarget = current != null && target != null && current.equals(target.getPosition());
+        if (steps > 1 && !atTarget && (now - lastGuiUpdateMs) < GUI_MIN_REFRESH_MS) {
+            return;
+        }
+        lastGuiUpdateMs = now;
+
         int minX = mentalMap.getMinX();
         int maxX = mentalMap.getMaxX();
         int minY = mentalMap.getMinY();
         int maxY = mentalMap.getMaxY();
+
+        Map<GridPosition, CellType> cellsCopy;
+        Map<GridPosition, Integer> visitsCopy;
+        if (current != null && ((maxX - minX) > 140 || (maxY - minY) > 140)) {
+            int span = 50;
+            int wMinX = current.getX() - span;
+            int wMaxX = current.getX() + span;
+            int wMinY = current.getY() - span;
+            int wMaxY = current.getY() + span;
+            cellsCopy = new HashMap<>();
+            visitsCopy = new HashMap<>();
+            for (int y = wMinY; y <= wMaxY; y++) {
+                for (int x = wMinX; x <= wMaxX; x++) {
+                    GridPosition p = new GridPosition(x, y);
+                    CellType ct = mentalMap.getCellType(p);
+                    if (ct != CellType.UNKNOWN) {
+                        cellsCopy.put(p, ct);
+                        int v = mentalMap.getVisitCount(p);
+                        if (v > 0) {
+                            visitsCopy.put(p, v);
+                        }
+                    }
+                }
+            }
+        } else {
+            cellsCopy = new HashMap<>(mentalMap.getKnownCells());
+            visitsCopy = new HashMap<>(mentalMap.getVisitCounts());
+        }
+
         List<GridAction> planCopy = planner.getRemainingPlan();
         int aStarCalls = planner.getReplanCount();
         int expanded = planner.getTotalExpandedNodes();

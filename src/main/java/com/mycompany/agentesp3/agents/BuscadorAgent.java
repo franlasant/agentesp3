@@ -5,6 +5,8 @@ import com.mycompany.agentesp3.api.RescueBackend;
 import com.mycompany.agentesp3.model.RescueObjective;
 import com.mycompany.agentesp3.model.RunControl;
 import com.mycompany.agentesp3.model.grid.GridAction;
+import com.mycompany.agentesp3.model.grid.GridBumpers;
+import com.mycompany.agentesp3.model.grid.GridEnergy;
 import com.mycompany.agentesp3.model.grid.GridPosition;
 import com.mycompany.agentesp3.model.grid.GridState;
 import com.mycompany.agentesp3.navigation.MentalMap;
@@ -111,11 +113,11 @@ public class BuscadorAgent extends Agent {
         send(cancel);
     }
 
-    private void shutdownSupportAgents(boolean includeSanta, String reason) {
+    private void shutdownSupportAgents(boolean includeSanta, String santaConversationId, String reason) {
         notifyCancel(context.getRudolphName(), RescueProtocol.CONV_RUDOLPH_RESCUE, reason);
         notifyCancel(context.getElfoName(), RescueProtocol.CONV_ELF_TRANSLATION, reason);
         if (includeSanta) {
-            notifyCancel(context.getSantaName(), RescueProtocol.CONV_SANTA_DELIVERY, reason);
+            notifyCancel(context.getSantaName(), santaConversationId, reason);
         }
     }
 
@@ -127,6 +129,10 @@ public class BuscadorAgent extends Agent {
         private long runId = -1L;
         private RescueObjective currentObjective;
         private GridState gridState;
+        private GridPosition cachedPosition = null;
+        private GridEnergy cachedEnergy = null;
+        private RunControl lastRunControl = null;
+        private boolean sensorResyncNeeded = true;
 
         private final MessageTemplate santaMissionTpl =
                 MessageTemplate.MatchConversationId(RescueProtocol.CONV_SANTA_MISSION);
@@ -205,7 +211,7 @@ public class BuscadorAgent extends Agent {
                     this.step = 2;
                 } else {
                     updateState("RECHAZADO", "Santa rechazó la propuesta: " + translated);
-                    shutdownSupportAgents(false, "Candidato rechazado por Santa");
+                    shutdownSupportAgents(false, RescueProtocol.CONV_SANTA_MISSION, "Candidato rechazado por Santa");
                     finished = true;
                     myAgent.doDelete();
                 }
@@ -236,13 +242,29 @@ public class BuscadorAgent extends Agent {
 
         private void navigateOneStepTowardsObjective() {
             try {
-                // Leer sensores oficiales (solo tras validación favorable de Santa)
-                this.gridState = backend.principalReadSensors(runId, currentObjective.getPosition());
-                context.notifyRunUpdated(runId, gridState.getControl());
-                if (gridState.getControl().isTerminal()) {
-                    abortMission(true, "Run terminado al leer sensores: " + gridState.getControl());
-                    return;
+                // Lectura selectiva de sensores tras validación favorable de Santa
+                boolean needPos = sensorResyncNeeded || cachedPosition == null;
+                boolean needEnergy = sensorResyncNeeded || cachedEnergy == null;
+                GridBumpers cachedBumpers = (!needPos && cachedPosition != null)
+                        ? mentalMap.getCachedBumpers(cachedPosition)
+                        : null;
+                boolean needBumpers = needPos || cachedBumpers == null;
+
+                this.gridState = backend.principalReadSensorsSelective(
+                        runId, currentObjective.getPosition(),
+                        cachedPosition, cachedBumpers, cachedEnergy, lastRunControl,
+                        needPos, needBumpers, needEnergy);
+                if (gridState.getControl() != null) {
+                    lastRunControl = gridState.getControl();
+                    context.notifyRunUpdated(runId, lastRunControl);
+                    if (lastRunControl.isTerminal()) {
+                        abortMission(true, "Run terminado al leer sensores: " + lastRunControl);
+                        return;
+                    }
                 }
+                cachedPosition = gridState.getCurrentPosition();
+                cachedEnergy = gridState.getEnergy();
+                sensorResyncNeeded = false;
 
                 // Actualizar mapa mental persistente y GUI
                 mentalMap.updateFromPerceptions(gridState.getCurrentPosition(), gridState.getBumpers());
@@ -250,8 +272,29 @@ public class BuscadorAgent extends Agent {
                         gridState.getBumpers(), gridState.getEnergy(), totalSteps, planner,
                         new ArrayList<>(rescuedPositions));
 
-                // ¿Hemos llegado ya al objetivo actual?
+                // ¿Hemos llegado ya al objetivo actual? Confirmar posición oficial si fue inferida
                 if (gridState.isAtTarget()) {
+                    if (!needPos) {
+                        GridState confirmed = backend.principalReadSensorsSelective(
+                                runId, currentObjective.getPosition(),
+                                cachedPosition, gridState.getBumpers(), cachedEnergy, lastRunControl,
+                                true, false, false);
+                        if (confirmed.getControl() != null) {
+                            lastRunControl = confirmed.getControl();
+                            context.notifyRunUpdated(runId, lastRunControl);
+                            if (lastRunControl.isTerminal()) {
+                                abortMission(true, "Run terminado al confirmar posición objetivo: " + lastRunControl);
+                                return;
+                            }
+                        }
+                        cachedPosition = confirmed.getCurrentPosition();
+                        gridState = confirmed;
+                        if (!gridState.isAtTarget()) {
+                            sensorResyncNeeded = true;
+                            planner.clearPlan();
+                            return;
+                        }
+                    }
                     if (currentObjective.isReindeer()) {
                         updateState("RENO_ALCANZADO", "Alcanzado " + currentObjective + ". Avisando a Rudolph.");
                         this.step = 4;
@@ -276,8 +319,21 @@ public class BuscadorAgent extends Agent {
                 }
 
                 RunControl moveCtrl = backend.principalMove(runId, nextAction);
-                totalSteps++;
+                lastRunControl = moveCtrl;
                 context.notifyRunUpdated(runId, moveCtrl);
+
+                if (moveCtrl.isApplied()) {
+                    totalSteps++;
+                    cachedPosition = gridState.getCurrentPosition().neighbor(nextAction);
+                    if (cachedEnergy != null && cachedEnergy.isFinite()) {
+                        cachedEnergy = new GridEnergy("FINITE", Math.max(0, cachedEnergy.getRemaining() - 1));
+                    }
+                } else {
+                    System.err.println("[Buscador] Movimiento " + nextAction + " no aplicado ("
+                            + moveCtrl.getActionStatus() + ", " + moveCtrl.getReasonCode() + "). Resincronizando.");
+                    sensorResyncNeeded = true;
+                    planner.clearPlan();
+                }
 
                 if (moveCtrl.isTerminal()) {
                     abortMission(true, "Run terminado tras movimiento " + nextAction + ": " + moveCtrl);
@@ -335,11 +391,13 @@ public class BuscadorAgent extends Agent {
                     System.out.println("[Buscador] ¡Santa respondió '" + reply.getContent()
                             + "'! Misión de rescate completada (entendido directamente sin traducción).");
                     updateState("COMPLETADO", "HoHoHo! Misión completada en " + totalSteps + " pasos.");
-                    shutdownSupportAgents(false, "Misión completada con éxito (HoHoHo!)");
-                    RunControl finalCtrl = null;
-                    try {
-                        finalCtrl = backend.getRunStatus(runId);
-                    } catch (Exception ignored) {
+                    shutdownSupportAgents(false, RescueProtocol.CONV_SANTA_DELIVERY, "Misión completada con éxito (HoHoHo!)");
+                    RunControl finalCtrl = lastRunControl;
+                    if (finalCtrl == null || !finalCtrl.isTerminal()) {
+                        try {
+                            finalCtrl = backend.getRunStatus(runId);
+                        } catch (Exception ignored) {
+                        }
                     }
                     context.markMissionFinished(true,
                             "HoHoHo! Misión completada en " + totalSteps + " pasos (" + rescuedPositions.size() + " renos rescatados).",
@@ -350,7 +408,7 @@ public class BuscadorAgent extends Agent {
                         detail = translateWithElf(detail);
                     }
                     updateState("FALLO_ENTREGA", "Santa informó fallo: " + detail);
-                    shutdownSupportAgents(false, "Fallo en entrega: " + detail);
+                    shutdownSupportAgents(false, RescueProtocol.CONV_SANTA_DELIVERY, "Fallo en entrega: " + detail);
                 }
             } catch (Exception e) {
                 abortMission(true, "Error durante la declaración de entrega: " + e.getMessage());
@@ -420,7 +478,10 @@ public class BuscadorAgent extends Agent {
         private void abortMission(boolean notifySanta, String reason) {
             System.err.println("[Buscador] Abortando misión: " + reason);
             updateState("ERROR", reason);
-            shutdownSupportAgents(notifySanta, reason);
+            String santaConv = (this.step == 0)
+                    ? RescueProtocol.CONV_SANTA_MISSION
+                    : RescueProtocol.CONV_SANTA_DELIVERY;
+            shutdownSupportAgents(notifySanta, santaConv, reason);
             context.markMissionFinished(false, reason, gridState != null ? gridState.getControl() : null);
             finished = true;
             myAgent.doDelete();

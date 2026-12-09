@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.swing.BorderFactory;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
@@ -80,6 +81,12 @@ public class RescueMonitorGui extends JFrame implements MissionContext.Observer,
     private static final Color COLOR_PLAN = new Color(235, 140, 255, 210);
 
     private static final DateTimeFormatter LOG_TIME_FMT = DateTimeFormatter.ofPattern("HH:mm:ss");
+    private static final long MIN_RENDER_INTERVAL_MS = 150L;
+    private static final int MAX_TRAJECTORY_POINTS = 1500;
+    private static final int MAX_LOG_CHARS = 25000;
+
+    private volatile long lastRenderTimestampMs = 0L;
+    private final AtomicBoolean renderPending = new AtomicBoolean(false);
 
     // Estado visual
     private final RescueGridCanvas canvas = new RescueGridCanvas();
@@ -429,51 +436,93 @@ public class RescueMonitorGui extends JFrame implements MissionContext.Observer,
     public void onGridStep(MentalMap mentalMap, GridPosition current, RescueObjective target,
                            GridBumpers bumpers, GridEnergy energy, int steps,
                            PathPlanner planner, List<GridPosition> rescued) {
-        Map<GridPosition, CellType> cellsCopy = new HashMap<>(mentalMap.getKnownCells());
-        Map<GridPosition, Integer> visitsCopy = new HashMap<>(mentalMap.getVisitCounts());
+        long now = System.currentTimeMillis();
+        boolean forceRender = steps <= 1
+                || (current != null && target != null && current.equals(target.getPosition()));
+        if (!forceRender && (now - lastRenderTimestampMs) < MIN_RENDER_INTERVAL_MS) {
+            return;
+        }
+        if (!renderPending.compareAndSet(false, true)) {
+            return;
+        }
+        lastRenderTimestampMs = now;
+
         int minX = mentalMap.getMinX();
         int maxX = mentalMap.getMaxX();
         int minY = mentalMap.getMinY();
         int maxY = mentalMap.getMaxY();
+
+        Map<GridPosition, CellType> cellsCopy;
+        Map<GridPosition, Integer> visitsCopy;
+        if (current != null && ((maxX - minX) > 140 || (maxY - minY) > 140)) {
+            // En mapas masivos (M2/M3), copiar solo el viewport visible (91x91) para evitar O(N^2)
+            int halfSpan = 45;
+            cellsCopy = new HashMap<>(2048);
+            visitsCopy = new HashMap<>(2048);
+            for (int y = current.getY() - halfSpan; y <= current.getY() + halfSpan; y++) {
+                for (int x = current.getX() - halfSpan; x <= current.getX() + halfSpan; x++) {
+                    GridPosition p = new GridPosition(x, y);
+                    CellType ct = mentalMap.getCellType(p);
+                    if (ct != CellType.UNKNOWN) {
+                        cellsCopy.put(p, ct);
+                        int v = mentalMap.getVisitCount(p);
+                        if (v > 0) {
+                            visitsCopy.put(p, v);
+                        }
+                    }
+                }
+            }
+        } else {
+            cellsCopy = new HashMap<>(mentalMap.getKnownCells());
+            visitsCopy = new HashMap<>(mentalMap.getVisitCounts());
+        }
+
         List<GridAction> planCopy = planner.getRemainingPlan();
         int aStarCalls = planner.getReplanCount();
         int expanded = planner.getTotalExpandedNodes();
-        boolean bfsMode = planner.isBfsHeuristicActive();
+        String heuristicLabel = planner.getHeuristicModeLabel();
         List<GridPosition> rescuedCopy = new ArrayList<>(rescued);
 
         SwingUtilities.invokeLater(() -> {
-            this.snapshotCells = cellsCopy;
-            this.snapshotVisits = visitsCopy;
-            this.mapMinX = minX;
-            this.mapMaxX = maxX;
-            this.mapMinY = minY;
-            this.mapMaxY = maxY;
-            this.agentPosition = current;
-            this.currentObjective = target;
-            this.plannedActions = planCopy;
-            this.rescuedPositions = rescuedCopy;
+            try {
+                this.snapshotCells = cellsCopy;
+                this.snapshotVisits = visitsCopy;
+                this.mapMinX = minX;
+                this.mapMaxX = maxX;
+                this.mapMinY = minY;
+                this.mapMaxY = maxY;
+                this.agentPosition = current;
+                this.currentObjective = target;
+                this.plannedActions = planCopy;
+                this.rescuedPositions = rescuedCopy;
 
-            if (current != null && (trajectory.isEmpty() || !trajectory.get(trajectory.size() - 1).equals(current))) {
-                trajectory.add(current);
-            }
-
-            lblSteps.setText("Pasos: " + steps);
-            lblPlanner.setText(String.format("A*: %d (%d nodos) | %s",
-                    aStarCalls, expanded, bfsMode ? "BFS" : "Manhattan"));
-
-            if (energy != null && energy.isFinite()) {
-                if (initialEnergy < 0) {
-                    initialEnergy = Math.max(1, energy.getRemaining());
-                    energyBar.setMaximum(initialEnergy);
+                if (current != null && (trajectory.isEmpty() || !trajectory.get(trajectory.size() - 1).equals(current))) {
+                    trajectory.add(current);
+                    if (trajectory.size() > MAX_TRAJECTORY_POINTS) {
+                        trajectory.subList(0, trajectory.size() - MAX_TRAJECTORY_POINTS).clear();
+                    }
                 }
-                energyBar.setValue(Math.max(0, energy.getRemaining()));
-                energyBar.setString("Energía: " + energy.getRemaining() + "/" + initialEnergy);
-            } else {
-                energyBar.setMaximum(100);
-                energyBar.setValue(100);
-                energyBar.setString("Energía: ∞");
+
+                lblSteps.setText("Pasos: " + steps);
+                lblPlanner.setText(String.format("A*: %d (%d nodos) | %s",
+                        aStarCalls, expanded, heuristicLabel));
+
+                if (energy != null && energy.isFinite()) {
+                    if (initialEnergy < 0) {
+                        initialEnergy = Math.max(1, energy.getRemaining());
+                        energyBar.setMaximum(initialEnergy);
+                    }
+                    energyBar.setValue(Math.max(0, energy.getRemaining()));
+                    energyBar.setString("Energía: " + energy.getRemaining() + "/" + initialEnergy);
+                } else {
+                    energyBar.setMaximum(100);
+                    energyBar.setValue(100);
+                    energyBar.setString("Energía: ∞");
+                }
+                canvas.repaint();
+            } finally {
+                renderPending.set(false);
             }
-            canvas.repaint();
         });
     }
 
@@ -507,7 +556,12 @@ public class RescueMonitorGui extends JFrame implements MissionContext.Observer,
         SwingUtilities.invokeLater(() -> {
             String ts = LocalTime.now().format(LOG_TIME_FMT);
             dbaLogArea.append("[" + ts + "] " + message + "\n");
-            dbaLogArea.setCaretPosition(dbaLogArea.getDocument().getLength());
+            int len = dbaLogArea.getDocument().getLength();
+            if (len > MAX_LOG_CHARS) {
+                dbaLogArea.replaceRange("", 0, len - (MAX_LOG_CHARS / 2));
+                len = dbaLogArea.getDocument().getLength();
+            }
+            dbaLogArea.setCaretPosition(len);
         });
     }
 

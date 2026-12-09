@@ -30,7 +30,14 @@ public interface RescueBackend {
     RescueObjective rudolphReadObjective(long runId) throws DbaException;
 
     // Operaciones de PRINCIPAL (Buscador)
-    GridState principalReadSensors(long runId, GridPosition currentTarget) throws DbaException;
+    default GridState principalReadSensors(long runId, GridPosition currentTarget) throws DbaException {
+        return principalReadSensors(runId, currentTarget, true, true, true, null);
+    }
+
+    GridState principalReadSensors(long runId, GridPosition currentTarget,
+                                   boolean readPosition, boolean readBumpers, boolean readEnergy,
+                                   GridState previousState) throws DbaException;
+
     RunControl principalMove(long runId, GridAction action) throws DbaException;
 
     // Control del run

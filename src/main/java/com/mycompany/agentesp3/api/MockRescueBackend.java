@@ -100,6 +100,7 @@ public class MockRescueBackend implements RescueBackend {
         return switch (scenarioNumber) {
             case 2 -> createArcticMaze25x25(stepDelayMs);
             case 3 -> createMassiveM1_100x100(stepDelayMs);
+            case 4 -> createMassiveMazeM2_600x600(stepDelayMs);
             default -> createRovaniemi15x15(stepDelayMs);
         };
     }
@@ -180,6 +181,41 @@ public class MockRescueBackend implements RescueBackend {
                 "Simulación #3 - Mapa M1 100x100 (Escala Práctica 3)",
                 100, 100, obs, new GridPosition(2, 2), reindeer, new GridPosition(95, 95),
                 false, 10000, false, stepDelayMs);
+    }
+
+    /**
+     * Escenario 4: Laberinto masivo 600x600 (>160.000 celdas -> activa BFS-Coarse jerárquico)
+     * con muros conectados al borde x=0 y barreras en U profundas, 8 renos + cabaña y energía finita.
+     */
+    public static MockRescueBackend createMassiveMazeM2_600x600(long stepDelayMs) {
+        Set<GridPosition> obs = new HashSet<>();
+        // Muro conectado desde x=0 hasta x=440 (obliga a balancear ramas y salir por el este)
+        for (int x = 0; x <= 440; x++) obs.add(new GridPosition(x, 420));
+        // Muro conectado desde x=160 hasta x=599 (obliga a cruzar por el oeste)
+        for (int x = 160; x < 600; x++) obs.add(new GridPosition(x, 260));
+        // Barrera cóncava en U grande (180x90) en la zona norte
+        for (int x = 200; x <= 380; x++) obs.add(new GridPosition(x, 110));
+        for (int y = 110; y <= 200; y++) {
+            obs.add(new GridPosition(200, y));
+            obs.add(new GridPosition(380, y));
+        }
+        // Muro vertical con paso intermedio en la zona sur
+        for (int y = 420; y < 560; y++) obs.add(new GridPosition(280, y));
+
+        List<GridPosition> reindeer = List.of(
+                new GridPosition(300, 480),
+                new GridPosition(500, 350),
+                new GridPosition(290, 320),
+                new GridPosition(90, 200),
+                new GridPosition(290, 160),
+                new GridPosition(500, 140),
+                new GridPosition(300, 60),
+                new GridPosition(540, 520)
+        );
+        return new MockRescueBackend(
+                "Simulación #4 - Laberinto Masivo 600x600 (BFS-Coarse Jerárquico)",
+                600, 600, obs, new GridPosition(60, 520), reindeer, new GridPosition(60, 60),
+                true, 6500, false, stepDelayMs);
     }
 
     private static Set<GridPosition> parseAsciiObstacles(String[] rows) {
@@ -327,22 +363,26 @@ public class MockRescueBackend implements RescueBackend {
     }
 
     @Override
-    public synchronized GridState principalReadSensors(long runId, GridPosition currentTarget) throws DbaException {
+    public synchronized GridState principalReadSensors(long runId, GridPosition currentTarget,
+                                                       boolean readPosition, boolean readBumpers, boolean readEnergy,
+                                                       GridState previousState) throws DbaException {
         requireActiveRun(runId);
         if (!validated) {
             failRun("RESCUE_VALIDATION_REQUIRED");
             throw new DbaException(409, "RUN_NOT_ACTIVE", "Lectura de sensores antes de validar.");
         }
-        GridBumpers bumpers = new GridBumpers(
-                isBlocked(agentPos.neighbor(GridAction.MOVE_NORTH)),
-                isBlocked(agentPos.neighbor(GridAction.MOVE_EAST)),
-                isBlocked(agentPos.neighbor(GridAction.MOVE_SOUTH)),
-                isBlocked(agentPos.neighbor(GridAction.MOVE_WEST))
-        );
-        GridEnergy energy = finiteEnergy
-                ? new GridEnergy("FINITE", remainingEnergy)
-                : GridEnergy.unlimited();
-        return new GridState(agentPos, currentTarget, bumpers, energy, currentControl("N/A"));
+        GridPosition pos = readPosition || previousState == null ? agentPos : previousState.getCurrentPosition();
+        GridBumpers bumpers = readBumpers
+                ? new GridBumpers(
+                        isBlocked(agentPos.neighbor(GridAction.MOVE_NORTH)),
+                        isBlocked(agentPos.neighbor(GridAction.MOVE_EAST)),
+                        isBlocked(agentPos.neighbor(GridAction.MOVE_SOUTH)),
+                        isBlocked(agentPos.neighbor(GridAction.MOVE_WEST)))
+                : (previousState != null ? previousState.getBumpers() : null);
+        GridEnergy energy = (readEnergy || previousState == null)
+                ? (finiteEnergy ? new GridEnergy("FINITE", remainingEnergy) : GridEnergy.unlimited())
+                : previousState.getEnergy();
+        return new GridState(pos, currentTarget, bumpers, energy, currentControl("N/A"));
     }
 
     @Override

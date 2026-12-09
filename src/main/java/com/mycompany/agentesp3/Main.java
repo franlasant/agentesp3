@@ -18,6 +18,7 @@ import java.net.Socket;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Scanner;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Punto de entrada principal para la Práctica 3 de DBA (Rescate Multiagente en Grid 2D).
@@ -63,7 +64,7 @@ public class Main {
                 } catch (NumberFormatException ignored) {
                 }
             }
-            long delayMs = scenario == 3 ? 5L : 55L;
+            long delayMs = scenario >= 4 ? 2L : (scenario == 3 ? 5L : 55L);
             RescueBackend mockBackend = MockRescueBackend.createScenario(scenario, delayMs);
             launchRescueSquad(mockBackend);
             return;
@@ -97,7 +98,7 @@ public class Main {
                 }
             }
 
-            RescueChallengeInfo selected = client.resolveRescueChallenge(arg2);
+            RescueChallengeInfo selected = client.resolveRescueChallenge(challenges, arg2);
             if (selected == null) {
                 System.err.println("No se encontró ningún reto RESCUE que coincida con: " + arg2);
                 return;
@@ -123,7 +124,7 @@ public class Main {
         String suffix = peripheral ? String.valueOf(System.currentTimeMillis() % 100000) : "";
         MissionContext context = MissionContext.createDefault(backend, suffix);
 
-        RescueMonitorGui.createAndAttach(context, backend.getChallengeInfo().getName());
+        RescueMonitorGui gui = RescueMonitorGui.createAndAttach(context, backend.getChallengeInfo().getName());
 
         try {
             Runtime rt = Runtime.instance();
@@ -173,6 +174,22 @@ public class Main {
             System.out.printf("Agentes JADE desplegados: [%s, %s, %s, %s]%n",
                     context.getSantaName(), context.getBuscadorName(),
                     context.getRudolphName(), context.getElfoName());
+
+            // En modo headless (-NoGui), esperar a que termine la misión y cerrar limpiamente el contenedor JADE
+            if (gui == null) {
+                boolean done = context.awaitCompletion(24, TimeUnit.HOURS);
+                System.out.println("============================================================");
+                System.out.println("Resultado misión: " + (Boolean.TRUE.equals(context.getMissionSucceeded()) ? "EXITO" : "FALLO")
+                        + " | " + context.getFinalSummary());
+                System.out.println("============================================================");
+                if (done) {
+                    Thread.sleep(300L);
+                    container.kill();
+                    if (!peripheral) {
+                        System.exit(Boolean.TRUE.equals(context.getMissionSucceeded()) ? 0 : 1);
+                    }
+                }
+            }
         } catch (Exception e) {
             System.err.println("Error iniciando agentes en JADE: " + e.getMessage());
             e.printStackTrace();

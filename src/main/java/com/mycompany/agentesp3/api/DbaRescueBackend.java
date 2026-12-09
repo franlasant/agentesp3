@@ -72,8 +72,11 @@ public class DbaRescueBackend implements RescueBackend {
     }
 
     @Override
-    public GridState principalReadSensors(long runId, GridPosition currentTarget) throws DbaException {
-        return client.principalReadSensors(runId, principalTypeId, principalHasEnergy, currentTarget);
+    public GridState principalReadSensors(long runId, GridPosition currentTarget,
+                                          boolean readPosition, boolean readBumpers, boolean readEnergy,
+                                          GridState previousState) throws DbaException {
+        return client.principalReadSensors(runId, principalTypeId, principalHasEnergy,
+                currentTarget, readPosition, readBumpers, readEnergy, previousState);
     }
 
     @Override

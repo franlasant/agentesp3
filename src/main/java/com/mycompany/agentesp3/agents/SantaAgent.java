@@ -101,11 +101,20 @@ public class SantaAgent extends Agent {
 
         private void handleVolunteerProposal() {
             updateState("ESPERANDO_PROPUESTA", "Esperando PROPOSE del buscador");
-            ACLMessage msg = myAgent.blockingReceive(missionTemplate);
+            MessageTemplate tpl = MessageTemplate.or(
+                    missionTemplate,
+                    MessageTemplate.MatchPerformative(ACLMessage.CANCEL));
+            ACLMessage msg = myAgent.blockingReceive(tpl);
             if (msg == null) {
                 return;
             }
             AclLogger.logReceive(getLocalName(), msg);
+
+            if (msg.getPerformative() == ACLMessage.CANCEL) {
+                updateState("ABORTADO", "El buscador canceló antes de la validación: " + msg.getContent());
+                failAndClose("Misión cancelada antes de validación: " + msg.getContent(), null);
+                return;
+            }
 
             if (msg.getPerformative() != ACLMessage.PROPOSE || !RescueProtocol.isToSanta(msg.getContent())) {
                 ACLMessage reply = msg.createReply(ACLMessage.NOT_UNDERSTOOD);
@@ -146,6 +155,7 @@ public class SantaAgent extends Agent {
                     myAgent.doDelete();
                 }
             } catch (DbaException e) {
+                tryCloseActiveRun();
                 ACLMessage reject = msg.createReply(ACLMessage.REJECT_PROPOSAL);
                 reject.setContent(RescueProtocol.wrapFromSanta("Rejected error=" + e.getErrorCode() + "."));
                 AclLogger.logSend(getLocalName(), reject);

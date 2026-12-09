@@ -5,7 +5,9 @@ import com.mycompany.agentesp3.model.grid.GridBumpers;
 import com.mycompany.agentesp3.model.grid.GridPosition;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Mapa mental espacial persistente del buscador durante toda la misión de rescate
@@ -18,6 +20,7 @@ public class MentalMap {
 
     private final Map<GridPosition, CellType> cells = new HashMap<>();
     private final Map<GridPosition, Integer> visitCounts = new HashMap<>();
+    private final Set<GridPosition> obstacles = new HashSet<>();
 
     private int obstacleCount = 0;
     private int minX = Integer.MAX_VALUE;
@@ -59,9 +62,11 @@ public class MentalMap {
     private void setCell(GridPosition pos, CellType type) {
         CellType prev = cells.put(pos, type);
         if (type == CellType.OBSTACLE && prev != CellType.OBSTACLE) {
+            obstacles.add(pos);
             obstacleCount++;
         } else if (type != CellType.OBSTACLE && prev == CellType.OBSTACLE) {
-            obstacleCount = Math.max(0, obstacleCount - 1);
+            obstacles.remove(pos);
+            obstacleCount = obstacles.size();
         }
         expandBounds(pos);
     }
@@ -105,6 +110,23 @@ public class MentalMap {
 
     public int getObstacleCount() {
         return obstacleCount;
+    }
+
+    public Set<GridPosition> getObstacles() {
+        return Collections.unmodifiableSet(obstacles);
+    }
+
+    /**
+     * Construye una lectura sintética de bumpers a partir del mapa conocido
+     * (útil cuando los 4 vecinos de 'pos' ya se conocen y se omite el POST grid.bumpers).
+     */
+    public GridBumpers buildSyntheticBumpers(GridPosition pos) {
+        return new GridBumpers(
+                !isKnownFree(pos.neighbor(GridAction.MOVE_NORTH)),
+                !isKnownFree(pos.neighbor(GridAction.MOVE_EAST)),
+                !isKnownFree(pos.neighbor(GridAction.MOVE_SOUTH)),
+                !isKnownFree(pos.neighbor(GridAction.MOVE_WEST))
+        );
     }
 
     public int getMinX() { return minX == Integer.MAX_VALUE ? 0 : minX; }

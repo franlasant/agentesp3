@@ -230,8 +230,14 @@ public class DbaClient {
      * Selecciona un reto RESCUE sin acoplar IDs fijos: acepta índice 1..N, "id:123", ID exacto o texto (ej. "M1").
      */
     public RescueChallengeInfo resolveRescueChallenge(String selector) throws DbaException {
-        List<RescueChallengeInfo> rescueChallenges = findRescueChallenges();
-        if (rescueChallenges.isEmpty()) {
+        return resolveRescueChallenge(findRescueChallenges(), selector);
+    }
+
+    /**
+     * Selecciona un reto RESCUE a partir de una lista ya descubierta (evita duplicar llamadas HTTP al arrancar).
+     */
+    public RescueChallengeInfo resolveRescueChallenge(List<RescueChallengeInfo> rescueChallenges, String selector) {
+        if (rescueChallenges == null || rescueChallenges.isEmpty()) {
             return null;
         }
         if (selector == null || selector.isBlank()) {
@@ -374,7 +380,12 @@ public class DbaClient {
                 lastConfirmedActionIds.put(agentTypeId, ctrl.getActionId());
             }
             trackControlState(ctrl);
-            logEvent("POST /agents/" + agentTypeId + "/actions [" + actionCode + "] -> " + ctrl);
+            boolean routineMove = actionCode.startsWith("grid.move.")
+                    && ctrl.isActive()
+                    && "APPLIED".equalsIgnoreCase(ctrl.getActionStatus());
+            if (!routineMove) {
+                logEvent("POST /agents/" + agentTypeId + "/actions [" + actionCode + "] -> " + ctrl);
+            }
             return ctrl;
         } catch (DbaException e) {
             if (e.getStatusCode() == 503 || e.getStatusCode() == -1) {
@@ -425,36 +436,66 @@ public class DbaClient {
     /**
      * Recuperación de acción incierta según guía oficial:
      * consulta /actions/last, verifica actionId > último confirmado y coincidencia de input,
-     * y si sigue en STARTED consulta /actions/{actionId} hasta finalizar.
+     * y si sigue en STARTED consulta /actions/{actionId} con pausa hasta finalizar.
+     * Si la acción NO quedó registrada en el servidor, nunca finge éxito: devuelve estado terminal
+     * o lanza ACTION_NOT_RECORDED para que el agente resincronice o aborte limpiamente.
      */
     private RunControl recoverParticipantAction(long runId, long agentTypeId, String actionCode,
                                                 JSONObject requestBody, DbaException originalError) throws DbaException {
         long prevActionId = lastConfirmedActionIds.getOrDefault(agentTypeId, -1L);
         try {
-            JSONObject lastJson = getParticipantLastAction(runId, agentTypeId);
-            long actId = lastJson.optLong("actionId", -1L);
-            String actStatus = lastJson.optString("actionStatus", "");
-
-            boolean isNewer = actId > prevActionId;
-            boolean matchesCode = matchesActionInput(lastJson, actionCode, requestBody);
-
-            if (isNewer && matchesCode) {
-                int polls = 0;
-                while ("STARTED".equalsIgnoreCase(actStatus) && polls < 10) {
-                    polls++;
-                    lastJson = getParticipantActionById(runId, agentTypeId, actId);
-                    actStatus = lastJson.optString("actionStatus", "");
+            JSONObject lastJson = null;
+            try {
+                lastJson = getParticipantLastAction(runId, agentTypeId);
+            } catch (DbaException lastEx) {
+                if (lastEx.getStatusCode() != 404) {
+                    throw lastEx;
                 }
-                RunControl recovered = RunControl.fromJson(lastJson);
-                if (actId > 0) {
-                    lastConfirmedActionIds.put(agentTypeId, actId);
-                }
-                trackControlState(recovered);
-                logEvent("Acción recuperada [" + actionCode + "] actionId=" + actId + " -> " + recovered);
-                return recovered;
             }
-            return getRunStatus(runId);
+
+            if (lastJson != null) {
+                long actId = lastJson.optLong("actionId", -1L);
+                String actStatus = lastJson.optString("actionStatus", "");
+
+                boolean isNewer = actId > prevActionId;
+                boolean matchesCode = matchesActionInput(lastJson, actionCode, requestBody);
+
+                if (isNewer && matchesCode) {
+                    int polls = 0;
+                    while ("STARTED".equalsIgnoreCase(actStatus) && polls < 20) {
+                        polls++;
+                        try {
+                            Thread.sleep(250L);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            throw new DbaException("Interrumpido esperando resolución de acción " + actId, ie);
+                        }
+                        lastJson = getParticipantActionById(runId, agentTypeId, actId);
+                        actStatus = lastJson.optString("actionStatus", "");
+                    }
+                    if ("STARTED".equalsIgnoreCase(actStatus)) {
+                        throw originalError;
+                    }
+                    RunControl recovered = RunControl.fromJson(lastJson);
+                    if (actId > 0) {
+                        lastConfirmedActionIds.put(agentTypeId, actId);
+                    }
+                    trackControlState(recovered);
+                    logEvent("Acción recuperada [" + actionCode + "] actionId=" + actId + " -> " + recovered);
+                    return recovered;
+                }
+            }
+
+            RunControl current = getRunStatus(runId);
+            if (current.isTerminal()) {
+                return current;
+            }
+            throw new DbaException(503, "ACTION_NOT_RECORDED",
+                    "La acción " + actionCode + " no quedó registrada en DBA Lab tras respuesta incierta.");
         } catch (DbaException recoveryEx) {
+            if ("ACTION_NOT_RECORDED".equals(recoveryEx.getErrorCode())) {
+                throw recoveryEx;
+            }
             throw originalError;
         }
     }
@@ -515,22 +556,38 @@ public class DbaClient {
 
     public GridState principalReadSensors(long runId, long principalTypeId, boolean hasEnergySensor,
                                           GridPosition currentTarget) throws DbaException {
-        JSONObject posJson = getParticipantPerception(runId, principalTypeId, "grid.position");
-        RunControl ctrl = RunControl.fromJson(posJson);
-        if (ctrl.isTerminal()) {
-            return new GridState(null, currentTarget, null, GridEnergy.unlimited(), ctrl);
-        }
-        GridPosition pos = GridPosition.fromJson(posJson);
+        return principalReadSensors(runId, principalTypeId, hasEnergySensor,
+                currentTarget, true, true, true, null);
+    }
 
-        JSONObject bumpersJson = getParticipantPerception(runId, principalTypeId, "grid.bumpers");
-        ctrl = RunControl.fromJson(bumpersJson);
-        if (ctrl.isTerminal()) {
-            return new GridState(pos, currentTarget, null, GridEnergy.unlimited(), ctrl);
-        }
-        GridBumpers bumpers = GridBumpers.fromJson(bumpersJson);
+    public GridState principalReadSensors(long runId, long principalTypeId, boolean hasEnergySensor,
+                                          GridPosition currentTarget, boolean readPosition,
+                                          boolean readBumpers, boolean readEnergy,
+                                          GridState previousState) throws DbaException {
+        GridPosition pos = previousState != null ? previousState.getCurrentPosition() : null;
+        GridBumpers bumpers = previousState != null ? previousState.getBumpers() : null;
+        GridEnergy energy = previousState != null ? previousState.getEnergy() : GridEnergy.unlimited();
+        RunControl ctrl = previousState != null ? previousState.getControl() : null;
 
-        GridEnergy energy = GridEnergy.unlimited();
-        if (hasEnergySensor) {
+        if (readPosition) {
+            JSONObject posJson = getParticipantPerception(runId, principalTypeId, "grid.position");
+            ctrl = RunControl.fromJson(posJson);
+            if (ctrl.isTerminal()) {
+                return new GridState(pos, currentTarget, bumpers, energy, ctrl);
+            }
+            pos = GridPosition.fromJson(posJson);
+        }
+
+        if (readBumpers) {
+            JSONObject bumpersJson = getParticipantPerception(runId, principalTypeId, "grid.bumpers");
+            ctrl = RunControl.fromJson(bumpersJson);
+            if (ctrl.isTerminal()) {
+                return new GridState(pos, currentTarget, bumpers, energy, ctrl);
+            }
+            bumpers = GridBumpers.fromJson(bumpersJson);
+        }
+
+        if (readEnergy && hasEnergySensor) {
             JSONObject energyJson = getParticipantPerception(runId, principalTypeId, "grid.energy");
             ctrl = RunControl.fromJson(energyJson);
             if (energyJson.has("value") && !energyJson.isNull("value")) {
@@ -634,6 +691,7 @@ public class DbaClient {
 
     private String sendRequest(HttpRequest request, boolean retryable) throws DbaException {
         int maxAttempts = retryable ? 3 : 1;
+        int busyRetries = 0;
         for (int attempt = 1; attempt <= maxAttempts; attempt++) {
             applyGlobalRequestDelay();
             try {
@@ -649,6 +707,18 @@ public class DbaClient {
                         if (errObj.has("code")) errorCode = errObj.getString("code");
                         if (errObj.has("message")) message = errObj.getString("message");
                     } catch (Exception ignored) {
+                    }
+                    // 409 RUN_BUSY indica concurrencia transitoria (la petición NO se aplicó): backoff corto
+                    if (status == 409 && "RUN_BUSY".equalsIgnoreCase(errorCode) && busyRetries < 3) {
+                        busyRetries++;
+                        attempt--;
+                        try {
+                            Thread.sleep(200L * busyRetries);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            throw new DbaException("Operación interrumpida durante backoff RUN_BUSY", ie);
+                        }
+                        continue;
                     }
                     throw new DbaException(status, errorCode, message);
                 }

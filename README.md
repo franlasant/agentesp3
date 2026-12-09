@@ -68,11 +68,13 @@ sequenceDiagram
     B->>E: CANCEL (cierre limpio)
 ```
 
-### 4. Navegación Escalable (`MentalMap` + `PathPlanner`)
+### 4. Navegación Escalable (`MentalMap` + `PathPlanner`) y Optimización HTTP
 * El `MentalMap` persiste durante toda la misión (los 8 renos + la cabaña).
-* `PathPlanner` aplica **heurística híbrida**:
-  * **BFS cacheado** rodeando muros conocidos cuando el rectángulo de búsqueda cabe en memoria (ej. `M1 100×100`), evitando embudos y barreras en U.
-  * **Cambio automático a Manhattan $O(1)$** en mapas masivos (`M2 1.000×1.000`, `M3 10.000×10.000`) con $A^*$ restringido exclusivamente a celdas conocidas `FREE` (Fronteras).
+* `PathPlanner` aplica **planificación jerárquica en 2 niveles**:
+  * **BFS exacto 1×1 sobre arrays primitivos `int[]`** cuando el rectángulo global cabe en `<= 160.000` celdas (ej. `M1 100×100`), evitando embudos y barreras en U.
+  * **BFS jerárquico global en rejilla gruesa (`BFS-Coarse`)** en mapas masivos (`M2 1.000×1.000` con `S=5` → `250×250`; `M3 10.000×10.000` con `S=25` → `420×420`) + BFS fino local (`S×S`) hacia la frontera del siguiente macro-bloque óptimo. Bloquea aristas dirigidas selladas en el grafo global (~1–2 ms), nunca olvida muros lejanos y balancea todas las ramas del laberinto.
+* **Reducción de tráfico HTTP (4 → 1–2 POSTs/paso):** `grid.position` y `grid.energy` se leen una vez y se actualizan localmente tras cada movimiento `APPLIED` (con verificación oficial antes de cada `CONFIRM` y `deliver`); `grid.bumpers` se omite cuando los 4 vecinos de la celda ya están en `MentalMap`. Incluye backoff ante `409 RUN_BUSY` y recuperación segura ante `503 RESULT_UNCONFIRMED`.
+* **GUI escalable (`RescueMonitorGui`):** throttling de refresco (`>= 150 ms`), copia exclusiva del viewport `91×91` en mapas grandes y acotación de trayectoria/log para evitar $O(N^2)$.
 
 ---
 
@@ -97,6 +99,7 @@ También puedes definir las variables de entorno `DBA_LAB_URL`, `DBA_TOKEN` y `D
 
 ## Ejecución
 
+### Linux / macOS (`run.sh`)
 ```bash
 # 1. Compilar y ejecutar todos los tests unitarios + test de integración JADE
 ./run.sh test-unit
@@ -104,7 +107,8 @@ También puedes definir las variables de entorno `DBA_LAB_URL`, `DBA_TOKEN` y `D
 # 2. Probar el sistema completo de 4 agentes JADE + GUI en simulador offline (sin VPN)
 ./run.sh sim 1   # Escenario 15x15 (Rovaniemi)
 ./run.sh sim 2   # Escenario 25x25 (Laberinto Ártico)
-./run.sh sim 3   # Escenario 100x100 (Escala M1)
+./run.sh sim 3   # Escenario 100x100 (Escala M1, BFS exacto)
+./run.sh sim 4   # Escenario 600x600 (Laberinto masivo, BFS-Coarse jerárquico)
 
 # 3. Verificar conexión y listar retos RESCUE en DBA Lab (requiere red UGR / VPN)
 ./run.sh test
@@ -115,4 +119,15 @@ También puedes definir las variables de entorno `DBA_LAB_URL`, `DBA_TOKEN` y `D
 # (Opcional) Despliegue en 2 terminales con Main-Container JADE persistente:
 ./run.sh server     # Terminal 1
 ./run.sh rescue 1   # Terminal 2
+```
+
+### Windows PowerShell (`run.ps1`)
+```powershell
+.\run.ps1 --help                      # Muestra todas las opciones y ejemplos
+.\run.ps1 test-unit                   # Tests unitarios, escalabilidad e integración JADE
+.\run.ps1 sim 4                       # Demo visual offline 600x600 (BFS-Coarse + GUI)
+.\run.ps1 test                        # Descubrimiento de retos RESCUE en DBA Lab
+.\run.ps1 rescue 1                    # M1 (100x100) con GUI
+.\run.ps1 rescue 2 -NoGui -DelayMs 0  # M2 (1.000x1.000) headless sin pausa artificial
+.\run.ps1 rescue 3 -NoGui -DelayMs 0  # M3 (10.000x10.000) headless sin pausa artificial
 ```

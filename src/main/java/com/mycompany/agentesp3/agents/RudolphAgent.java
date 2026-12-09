@@ -212,7 +212,13 @@ public class RudolphAgent extends Agent {
                 return;
             }
             AclLogger.logReceive(getLocalName(), msg);
-            updateState("FINALIZADO", "Todos los destinos entregados (" + confirmedReindeer + " renos + cabaña)");
+            String content = msg.getContent() != null ? msg.getContent() : "";
+            boolean aborted = msg.getPerformative() == ACLMessage.CANCEL && !content.contains("HoHoHo!");
+            if (aborted) {
+                updateState("CANCELADO", "Misión abortada tras activar cabaña: " + content);
+            } else {
+                updateState("FINALIZADO", "Todos los destinos entregados (" + confirmedReindeer + " renos + cabaña)");
+            }
             finished = true;
             myAgent.doDelete();
         }

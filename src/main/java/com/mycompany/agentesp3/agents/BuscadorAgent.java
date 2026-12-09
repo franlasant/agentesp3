@@ -5,6 +5,8 @@ import com.mycompany.agentesp3.api.RescueBackend;
 import com.mycompany.agentesp3.model.RescueObjective;
 import com.mycompany.agentesp3.model.RunControl;
 import com.mycompany.agentesp3.model.grid.GridAction;
+import com.mycompany.agentesp3.model.grid.GridBumpers;
+import com.mycompany.agentesp3.model.grid.GridEnergy;
 import com.mycompany.agentesp3.model.grid.GridPosition;
 import com.mycompany.agentesp3.model.grid.GridState;
 import com.mycompany.agentesp3.navigation.MentalMap;
@@ -94,6 +96,9 @@ public class BuscadorAgent extends Agent {
                 MessageTemplate.MatchInReplyTo(replyTag)
         );
         ACLMessage resp = blockingReceive(tpl);
+        if (resp == null) {
+            throw new IllegalStateException("Interrupción esperando traducción del Elfo Traductor.");
+        }
         AclLogger.logReceive(getLocalName(), resp);
 
         if (resp.getPerformative() != ACLMessage.INFORM) {
@@ -111,11 +116,14 @@ public class BuscadorAgent extends Agent {
         send(cancel);
     }
 
-    private void shutdownSupportAgents(boolean includeSanta, String reason) {
+    private void shutdownSupportAgents(boolean includeSanta, long currentRunId, String reason) {
         notifyCancel(context.getRudolphName(), RescueProtocol.CONV_RUDOLPH_RESCUE, reason);
         notifyCancel(context.getElfoName(), RescueProtocol.CONV_ELF_TRANSLATION, reason);
         if (includeSanta) {
-            notifyCancel(context.getSantaName(), RescueProtocol.CONV_SANTA_DELIVERY, reason);
+            String santaConv = currentRunId > 0
+                    ? RescueProtocol.CONV_SANTA_DELIVERY
+                    : RescueProtocol.CONV_SANTA_MISSION;
+            notifyCancel(context.getSantaName(), santaConv, reason);
         }
     }
 
@@ -127,6 +135,10 @@ public class BuscadorAgent extends Agent {
         private long runId = -1L;
         private RescueObjective currentObjective;
         private GridState gridState;
+        private GridPosition localPos;
+        private GridEnergy localEnergy;
+        private RunControl lastMoveControl;
+        private boolean forceFullSensorSync = true;
 
         private final MessageTemplate santaMissionTpl =
                 MessageTemplate.MatchConversationId(RescueProtocol.CONV_SANTA_MISSION);
@@ -205,7 +217,7 @@ public class BuscadorAgent extends Agent {
                     this.step = 2;
                 } else {
                     updateState("RECHAZADO", "Santa rechazó la propuesta: " + translated);
-                    shutdownSupportAgents(false, "Candidato rechazado por Santa");
+                    shutdownSupportAgents(false, runId, "Candidato rechazado por Santa");
                     finished = true;
                     myAgent.doDelete();
                 }
@@ -236,22 +248,75 @@ public class BuscadorAgent extends Agent {
 
         private void navigateOneStepTowardsObjective() {
             try {
-                // Leer sensores oficiales (solo tras validación favorable de Santa)
-                this.gridState = backend.principalReadSensors(runId, currentObjective.getPosition());
-                context.notifyRunUpdated(runId, gridState.getControl());
-                if (gridState.getControl().isTerminal()) {
-                    abortMission(true, "Run terminado al leer sensores: " + gridState.getControl());
-                    return;
+                // 1. Lectura mínima de sensores (4 POSTs -> 1-2 POSTs por paso):
+                //    - Sincronización completa solo al inicio o tras REJECTED/recuperación incierta.
+                //    - En celda nueva (con vecinos UNKNOWN): solo POST grid.bumpers (position y energy locales).
+                //    - En celda con los 4 vecinos ya conocidos: 0 POSTs de percepción (bumpers sintéticos).
+                if (forceFullSensorSync || localPos == null) {
+                    this.gridState = backend.principalReadSensors(
+                            runId, currentObjective.getPosition(), true, true, true, gridState);
+                    if (gridState.getControl() != null) {
+                        context.notifyRunUpdated(runId, gridState.getControl());
+                        if (gridState.getControl().isTerminal()) {
+                            abortMission(true, "Run terminado al leer sensores: " + gridState.getControl());
+                            return;
+                        }
+                    }
+                    this.localPos = gridState.getCurrentPosition();
+                    this.localEnergy = gridState.getEnergy();
+                    this.lastMoveControl = gridState.getControl();
+                    this.forceFullSensorSync = false;
+                    mentalMap.updateFromPerceptions(localPos, gridState.getBumpers());
+                } else {
+                    boolean needBumpers = mentalMap.countUnknownNeighbors(localPos) > 0;
+                    if (needBumpers) {
+                        this.gridState = backend.principalReadSensors(
+                                runId, currentObjective.getPosition(), false, true, false, gridState);
+                        if (gridState.getControl() != null) {
+                            context.notifyRunUpdated(runId, gridState.getControl());
+                            if (gridState.getControl().isTerminal()) {
+                                abortMission(true, "Run terminado al leer bumpers: " + gridState.getControl());
+                                return;
+                            }
+                        }
+                        this.lastMoveControl = gridState.getControl();
+                        mentalMap.updateFromPerceptions(localPos, gridState.getBumpers());
+                    } else {
+                        GridBumpers synthetic = mentalMap.buildSyntheticBumpers(localPos);
+                        this.gridState = new GridState(localPos, currentObjective.getPosition(),
+                                synthetic, localEnergy, lastMoveControl);
+                        mentalMap.updateFromPerceptions(localPos, null);
+                    }
                 }
 
-                // Actualizar mapa mental persistente y GUI
-                mentalMap.updateFromPerceptions(gridState.getCurrentPosition(), gridState.getBumpers());
-                context.notifyGridStep(mentalMap, gridState.getCurrentPosition(), currentObjective,
-                        gridState.getBumpers(), gridState.getEnergy(), totalSteps, planner,
+                context.notifyGridStep(mentalMap, localPos, currentObjective,
+                        gridState.getBumpers(), localEnergy, totalSteps, planner,
                         new ArrayList<>(rescuedPositions));
 
-                // ¿Hemos llegado ya al objetivo actual?
-                if (gridState.isAtTarget()) {
+                // 2. ¿Hemos llegado al objetivo actual? Verificar posición oficial antes de CONFIRM / deliver
+                if (localPos.equals(currentObjective.getPosition())) {
+                    boolean checkEnergy = localEnergy != null && localEnergy.isFinite();
+                    this.gridState = backend.principalReadSensors(
+                            runId, currentObjective.getPosition(), true, false, checkEnergy, gridState);
+                    if (gridState.getControl() != null) {
+                        context.notifyRunUpdated(runId, gridState.getControl());
+                        if (gridState.getControl().isTerminal()) {
+                            abortMission(true, "Run terminado al verificar llegada: " + gridState.getControl());
+                            return;
+                        }
+                    }
+                    this.localPos = gridState.getCurrentPosition();
+                    this.localEnergy = gridState.getEnergy();
+                    this.lastMoveControl = gridState.getControl();
+
+                    if (!gridState.isAtTarget()) {
+                        System.err.println("[Buscador] Desajuste de posición oficial (" + localPos
+                                + " != " + currentObjective.getPosition() + "). Resincronizando sensores...");
+                        this.forceFullSensorSync = true;
+                        planner.clearPlan();
+                        return;
+                    }
+
                     if (currentObjective.isReindeer()) {
                         updateState("RENO_ALCANZADO", "Alcanzado " + currentObjective + ". Avisando a Rudolph.");
                         this.step = 4;
@@ -262,25 +327,57 @@ public class BuscadorAgent extends Agent {
                     return;
                 }
 
-                // Comprobar energía antes de moverse
-                if (!gridState.getEnergy().hasEnergy()) {
+                // 3. Comprobar energía antes de moverse
+                if (localEnergy != null && !localEnergy.hasEnergy()) {
                     abortMission(true, "Energía agotada antes de alcanzar " + currentObjective);
                     return;
                 }
 
-                // Seleccionar acción segura validada contra bumpers físicos
+                // 4. Seleccionar acción segura validada contra bumpers (reales o sintéticos del mapa)
                 GridAction nextAction = selectValidatedSafeAction();
                 if (nextAction == null) {
                     abortMission(true, "Sin camino seguro disponible hacia " + currentObjective);
                     return;
                 }
 
-                RunControl moveCtrl = backend.principalMove(runId, nextAction);
-                totalSteps++;
+                RunControl moveCtrl;
+                try {
+                    moveCtrl = backend.principalMove(runId, nextAction);
+                } catch (DbaException moveEx) {
+                    if ("ACTION_NOT_RECORDED".equals(moveEx.getErrorCode())) {
+                        System.err.println("[Buscador] Movimiento incierto no registrado (" + nextAction
+                                + "). Resincronizando sensores...");
+                        this.forceFullSensorSync = true;
+                        planner.clearPlan();
+                        return;
+                    }
+                    throw moveEx;
+                }
+
+                this.lastMoveControl = moveCtrl;
                 context.notifyRunUpdated(runId, moveCtrl);
 
                 if (moveCtrl.isTerminal()) {
                     abortMission(true, "Run terminado tras movimiento " + nextAction + ": " + moveCtrl);
+                    return;
+                }
+
+                if ("APPLIED".equalsIgnoreCase(moveCtrl.getActionStatus())) {
+                    totalSteps++;
+                    localPos = localPos.neighbor(nextAction);
+                    if (localEnergy != null && localEnergy.isFinite()) {
+                        localEnergy = new GridEnergy("FINITE", Math.max(0, localEnergy.getRemaining() - 1));
+                    }
+                    this.gridState = new GridState(localPos, currentObjective.getPosition(), null, localEnergy, moveCtrl);
+                    if (totalSteps % 100 == 0) {
+                        System.out.printf("[Buscador] Paso %d | pos=%s | objetivo=%s | energía=%s | heurística=%s%n",
+                                totalSteps, localPos, currentObjective, localEnergy, planner.getHeuristicModeLabel());
+                    }
+                } else {
+                    System.err.println("[Buscador] Movimiento no aplicado (status=" + moveCtrl.getActionStatus()
+                            + ", reason=" + moveCtrl.getReasonCode() + "). Resincronizando sensores...");
+                    this.forceFullSensorSync = true;
+                    planner.clearPlan();
                 }
             } catch (DbaException e) {
                 abortMission(true, "Error DBA Lab durante la navegación: " + e.getMessage());
@@ -327,6 +424,10 @@ public class BuscadorAgent extends Agent {
                 myAgent.send(req);
 
                 ACLMessage reply = myAgent.blockingReceive(santaDeliveryTpl);
+                if (reply == null) {
+                    abortMission(false, "Interrupción esperando confirmación de entrega de Santa.");
+                    return;
+                }
                 AclLogger.logReceive(getLocalName(), reply);
 
                 if (reply.getPerformative() == ACLMessage.INFORM
@@ -335,7 +436,7 @@ public class BuscadorAgent extends Agent {
                     System.out.println("[Buscador] ¡Santa respondió '" + reply.getContent()
                             + "'! Misión de rescate completada (entendido directamente sin traducción).");
                     updateState("COMPLETADO", "HoHoHo! Misión completada en " + totalSteps + " pasos.");
-                    shutdownSupportAgents(false, "Misión completada con éxito (HoHoHo!)");
+                    shutdownSupportAgents(false, runId, "Misión completada con éxito (HoHoHo!)");
                     RunControl finalCtrl = null;
                     try {
                         finalCtrl = backend.getRunStatus(runId);
@@ -350,7 +451,8 @@ public class BuscadorAgent extends Agent {
                         detail = translateWithElf(detail);
                     }
                     updateState("FALLO_ENTREGA", "Santa informó fallo: " + detail);
-                    shutdownSupportAgents(false, "Fallo en entrega: " + detail);
+                    shutdownSupportAgents(false, runId, "Fallo en entrega: " + detail);
+                    context.markMissionFinished(false, "Fallo en entrega: " + detail, lastMoveControl);
                 }
             } catch (Exception e) {
                 abortMission(true, "Error durante la declaración de entrega: " + e.getMessage());
@@ -364,11 +466,19 @@ public class BuscadorAgent extends Agent {
         private RescueObjective receiveRudolphObjectiveResponse() {
             // 1. Esperar AGREE (o FAILURE directo)
             ACLMessage first = myAgent.blockingReceive(rudolphTpl);
+            if (first == null) {
+                abortMission(true, "Interrupción esperando respuesta de Rudolph.");
+                return null;
+            }
             AclLogger.logReceive(getLocalName(), first);
 
             ACLMessage resultMsg = first;
             if (first.getPerformative() == ACLMessage.AGREE) {
                 resultMsg = myAgent.blockingReceive(rudolphTpl);
+                if (resultMsg == null) {
+                    abortMission(true, "Interrupción esperando objetivo de Rudolph tras AGREE.");
+                    return null;
+                }
                 AclLogger.logReceive(getLocalName(), resultMsg);
             }
 
@@ -420,7 +530,7 @@ public class BuscadorAgent extends Agent {
         private void abortMission(boolean notifySanta, String reason) {
             System.err.println("[Buscador] Abortando misión: " + reason);
             updateState("ERROR", reason);
-            shutdownSupportAgents(notifySanta, reason);
+            shutdownSupportAgents(notifySanta, runId, reason);
             context.markMissionFinished(false, reason, gridState != null ? gridState.getControl() : null);
             finished = true;
             myAgent.doDelete();

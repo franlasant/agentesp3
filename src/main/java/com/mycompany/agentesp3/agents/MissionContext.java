@@ -49,6 +49,12 @@ public final class MissionContext {
     private volatile int totalSteps = 0;
     private volatile int totalRescued = 0;
 
+    // Controles interactivos de visualización (Pausa / +1 Paso / Velocidad en vivo)
+    private final Object pauseLock = new Object();
+    private volatile boolean paused = false;
+    private volatile boolean stepOnce = false;
+    private volatile long uiStepDelayMs = -1L;
+
     public MissionContext(RescueBackend backend, String santaName, String buscadorName,
                           String rudolphName, String elfoName) {
         this.backend = Objects.requireNonNull(backend, "RescueBackend no puede ser nulo");
@@ -125,11 +131,74 @@ public final class MissionContext {
         if (missionSucceeded.compareAndSet(null, success)) {
             finalSummary.set(summary != null ? summary : "");
             finalControl.set(control);
+            synchronized (pauseLock) {
+                paused = false;
+                pauseLock.notifyAll();
+            }
             Observer obs = this.observer;
             if (obs != null) {
                 obs.onMissionFinished(success, summary, control);
             }
             completionLatch.countDown();
+        }
+    }
+
+    public boolean isPaused() {
+        return paused;
+    }
+
+    public void setPaused(boolean pause) {
+        synchronized (pauseLock) {
+            this.paused = pause;
+            if (!pause) {
+                this.stepOnce = false;
+            }
+            pauseLock.notifyAll();
+        }
+    }
+
+    public void requestSingleStep() {
+        synchronized (pauseLock) {
+            this.paused = true;
+            this.stepOnce = true;
+            pauseLock.notifyAll();
+        }
+    }
+
+    public long getUiStepDelayMs() {
+        return uiStepDelayMs;
+    }
+
+    public void setUiStepDelayMs(long delayMs) {
+        this.uiStepDelayMs = delayMs;
+        if (delayMs >= 0) {
+            backend.setStepDelayMs(0L);
+        }
+    }
+
+    public void applyUiPacing() {
+        if (paused) {
+            synchronized (pauseLock) {
+                while (paused && !stepOnce && missionSucceeded.get() == null) {
+                    try {
+                        pauseLock.wait(100L);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+                if (stepOnce) {
+                    stepOnce = false;
+                }
+            }
+        }
+        long d = uiStepDelayMs;
+        if (d > 0 && !paused) {
+            try {
+                Thread.sleep(d);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 

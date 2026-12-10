@@ -41,7 +41,7 @@ public class MockRescueBackend implements RescueBackend {
     private final boolean finiteEnergy;
     private final int initialEnergy;
     private final boolean rejectCandidate;
-    private final long stepDelayMs;
+    private volatile long stepDelayMs;
 
     private final AtomicLong runIdSeq = new AtomicLong(100);
     private final AtomicLong actionIdSeq = new AtomicLong(1);
@@ -256,6 +256,26 @@ public class MockRescueBackend implements RescueBackend {
     @Override
     public void setEventListener(Consumer<String> listener) {
         this.eventListener = listener;
+    }
+
+    @Override
+    public int getKnownWorldWidth() {
+        return width;
+    }
+
+    @Override
+    public int getKnownWorldHeight() {
+        return height;
+    }
+
+    @Override
+    public long getStepDelayMs() {
+        return stepDelayMs;
+    }
+
+    @Override
+    public void setStepDelayMs(long delayMs) {
+        this.stepDelayMs = Math.max(0L, delayMs);
     }
 
     @Override

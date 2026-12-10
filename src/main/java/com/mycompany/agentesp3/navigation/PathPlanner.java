@@ -956,6 +956,29 @@ public class PathPlanner {
     public boolean isBfsHeuristicActive() { return heuristicMode == HeuristicMode.BFS_EXACT || heuristicMode == HeuristicMode.COARSE_BFS; }
     public HeuristicMode getHeuristicMode() { return heuristicMode; }
     public String getHeuristicModeLabel() { return heuristicMode.getLabel(); }
+    public int getCoarseStep() { return coarseStep; }
+
+    /**
+     * Devuelve una copia ligera de las macro-celdas con aristas dirigidas selladas ({cx, cy, mask}).
+     */
+    public List<int[]> getBlockedCoarseEdgesSnapshot() {
+        int dim = this.coarseDim;
+        byte[] edges = this.coarseBlockedEdges;
+        if (dim <= 0 || edges == null || edges.length < dim * dim) {
+            return List.of();
+        }
+        List<int[]> res = new ArrayList<>();
+        for (int cy = 0; cy < dim; cy++) {
+            int rowOff = cy * dim;
+            for (int cx = 0; cx < dim; cx++) {
+                int mask = edges[rowOff + cx] & 0x0F;
+                if (mask != 0) {
+                    res.add(new int[]{cx, cy, mask});
+                }
+            }
+        }
+        return res;
+    }
 
     private List<GridAction> reconstructActions(SearchNode goalNode) {
         List<GridAction> actions = new ArrayList<>();

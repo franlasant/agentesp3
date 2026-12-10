@@ -64,7 +64,14 @@ public class Main {
                 } catch (NumberFormatException ignored) {
                 }
             }
-            long delayMs = scenario >= 4 ? 2L : (scenario == 3 ? 5L : 55L);
+            long delayMs = scenario >= 4 ? 12L : (scenario == 3 ? 10L : 55L);
+            String envDelay = System.getenv("DBA_REQUEST_DELAY_MS");
+            if (envDelay != null && !envDelay.isBlank()) {
+                try {
+                    delayMs = Math.max(0L, Long.parseLong(envDelay.trim()));
+                } catch (NumberFormatException ignored) {
+                }
+            }
             RescueBackend mockBackend = MockRescueBackend.createScenario(scenario, delayMs);
             launchRescueSquad(mockBackend);
             return;

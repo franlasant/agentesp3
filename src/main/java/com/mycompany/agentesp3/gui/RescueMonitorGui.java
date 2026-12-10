@@ -33,6 +33,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.swing.BorderFactory;
+import javax.swing.JButton;
+import javax.swing.JCheckBox;
+import javax.swing.JComboBox;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
@@ -79,11 +82,26 @@ public class RescueMonitorGui extends JFrame implements MissionContext.Observer,
     private static final Color COLOR_RESCUED = new Color(255, 145, 75);
     private static final Color COLOR_TRAIL = new Color(0, 230, 180, 160);
     private static final Color COLOR_PLAN = new Color(235, 140, 255, 210);
+    private static final Color COLOR_COARSE_BLOCKED = new Color(255, 85, 220);
+    private static final Color COLOR_COARSE_GRID = new Color(70, 130, 180, 75);
 
     private static final DateTimeFormatter LOG_TIME_FMT = DateTimeFormatter.ofPattern("HH:mm:ss");
-    private static final long MIN_RENDER_INTERVAL_MS = 150L;
-    private static final int MAX_TRAJECTORY_POINTS = 1500;
+    private static final long MIN_RENDER_INTERVAL_MS = 120L;
+    private static final int MAX_TRAJECTORY_POINTS = 8000;
+    private static final int MAX_FULL_SNAPSHOT_CELLS = 35000;
     private static final int MAX_LOG_CHARS = 25000;
+
+    private static final String[] SPEED_LABELS = {
+        "Turbo (0 ms)", "Rápida (3 ms)", "Normal (12 ms)", "Cómoda (35 ms)", "Lenta (90 ms)"
+    };
+    private static final long[] SPEED_DELAYS_MS = {0L, 3L, 12L, 35L, 90L};
+
+    private final MissionContext missionContext;
+    private final int knownWorldWidth;
+    private final int knownWorldHeight;
+
+    private volatile boolean fullMapView = true;
+    private volatile boolean showCoarseBlocks = true;
 
     private volatile long lastRenderTimestampMs = 0L;
     private final AtomicBoolean renderPending = new AtomicBoolean(false);
@@ -116,7 +134,12 @@ public class RescueMonitorGui extends JFrame implements MissionContext.Observer,
     private final List<GridPosition> trajectory = new ArrayList<>();
     private List<GridPosition> rescuedPositions = List.of();
     private List<GridAction> plannedActions = List.of();
+    private int snapshotCoarseStep = 0;
+    private List<int[]> snapshotBlockedCoarseEdges = List.of();
     private int initialEnergy = -1;
+
+    private JButton btnPause;
+    private JButton btnViewMode;
 
     public static RescueMonitorGui createAndAttach(MissionContext context, String title) {
         if (GraphicsEnvironment.isHeadless()
@@ -126,7 +149,7 @@ public class RescueMonitorGui extends JFrame implements MissionContext.Observer,
         final RescueMonitorGui[] holder = new RescueMonitorGui[1];
         try {
             SwingUtilities.invokeAndWait(() -> {
-                RescueMonitorGui gui = new RescueMonitorGui(title);
+                RescueMonitorGui gui = new RescueMonitorGui(context, title);
                 context.setObserver(gui);
                 context.getBackend().setEventListener(gui::appendDbaEvent);
                 AclLogger.addListener(gui);
@@ -140,7 +163,15 @@ public class RescueMonitorGui extends JFrame implements MissionContext.Observer,
     }
 
     public RescueMonitorGui(String challengeTitle) {
-        super("DBA Lab · Práctica 3 — Rescate Multiagente (JADE + FIPA ACL)");
+        this(null, challengeTitle);
+    }
+
+    public RescueMonitorGui(MissionContext context, String challengeTitle) {
+        super("DBA Lab - Práctica 3: Rescate Multiagente (JADE + FIPA ACL)");
+        this.missionContext = context;
+        this.knownWorldWidth = context != null ? context.getBackend().getKnownWorldWidth() : -1;
+        this.knownWorldHeight = context != null ? context.getBackend().getKnownWorldHeight() : -1;
+        this.fullMapView = (knownWorldWidth <= 1200 && knownWorldHeight <= 1200);
         setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
         setMinimumSize(new Dimension(1260, 780));
         setPreferredSize(new Dimension(1380, 860));
@@ -218,9 +249,10 @@ public class RescueMonitorGui extends JFrame implements MissionContext.Observer,
     }
 
     private JSplitPane buildCenterSplitPane() {
-        JPanel leftMapContainer = new JPanel(new BorderLayout());
+        JPanel leftMapContainer = new JPanel(new BorderLayout(0, 6));
         leftMapContainer.setBackground(BG_DARK);
         leftMapContainer.setBorder(new EmptyBorder(4, 8, 4, 4));
+        leftMapContainer.add(buildMapControlToolbar(), BorderLayout.NORTH);
         canvas.setBorder(new LineBorder(PANEL_BORDER, 1));
         leftMapContainer.add(canvas, BorderLayout.CENTER);
 
@@ -356,6 +388,100 @@ public class RescueMonitorGui extends JFrame implements MissionContext.Observer,
         });
     }
 
+    private JPanel buildMapControlToolbar() {
+        JPanel bar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
+        bar.setBackground(PANEL_BG);
+        bar.setBorder(new LineBorder(PANEL_BORDER, 1));
+
+        btnPause = new JButton("Pausar");
+        styleControlButton(btnPause, new Color(45, 70, 115));
+        btnPause.addActionListener(e -> {
+            if (missionContext == null) return;
+            boolean nextPaused = !missionContext.isPaused();
+            missionContext.setPaused(nextPaused);
+            updatePauseButtonStyle(nextPaused);
+        });
+
+        JButton btnStep = new JButton("+1 Paso");
+        styleControlButton(btnStep, CARD_BG);
+        btnStep.setToolTipText("Pausa y avanza exactamente 1 paso");
+        btnStep.addActionListener(e -> {
+            if (missionContext == null) return;
+            updatePauseButtonStyle(true);
+            missionContext.requestSingleStep();
+        });
+
+        JLabel lblSpeed = new JLabel("Velocidad:");
+        lblSpeed.setForeground(TEXT_MUTED);
+        lblSpeed.setFont(new Font("SansSerif", Font.BOLD, 11));
+
+        JComboBox<String> cmbSpeed = new JComboBox<>(SPEED_LABELS);
+        cmbSpeed.setFont(new Font("SansSerif", Font.PLAIN, 11));
+        cmbSpeed.setSelectedIndex(selectClosestSpeedIndex());
+        cmbSpeed.addActionListener(e -> {
+            int idx = cmbSpeed.getSelectedIndex();
+            if (missionContext != null && idx >= 0 && idx < SPEED_DELAYS_MS.length) {
+                missionContext.setUiStepDelayMs(SPEED_DELAYS_MS[idx]);
+            }
+        });
+
+        btnViewMode = new JButton(fullMapView ? "Vista: Mapa completo" : "Vista: Cámara 91×91");
+        styleControlButton(btnViewMode, new Color(36, 92, 98));
+        btnViewMode.setToolTipText("Alterna entre ver el laberinto entero o hacer zoom 91×91 sobre el agente");
+        btnViewMode.addActionListener(e -> {
+            fullMapView = !fullMapView;
+            btnViewMode.setText(fullMapView ? "Vista: Mapa completo" : "Vista: Cámara 91×91");
+            canvas.repaint();
+        });
+
+        JCheckBox chkCoarse = new JCheckBox("Bloques BFS-Coarse", showCoarseBlocks);
+        chkCoarse.setOpaque(false);
+        chkCoarse.setForeground(TEXT_PRIMARY);
+        chkCoarse.setFont(new Font("SansSerif", Font.PLAIN, 11));
+        chkCoarse.addActionListener(e -> {
+            showCoarseBlocks = chkCoarse.isSelected();
+            canvas.repaint();
+        });
+
+        bar.add(btnPause);
+        bar.add(btnStep);
+        bar.add(lblSpeed);
+        bar.add(cmbSpeed);
+        bar.add(btnViewMode);
+        bar.add(chkCoarse);
+        return bar;
+    }
+
+    private void styleControlButton(JButton btn, Color bg) {
+        btn.setBackground(bg);
+        btn.setForeground(Color.WHITE);
+        btn.setFocusPainted(false);
+        btn.setFont(new Font("SansSerif", Font.BOLD, 11));
+        btn.setBorder(BorderFactory.createCompoundBorder(
+                new LineBorder(PANEL_BORDER, 1), new EmptyBorder(4, 10, 4, 10)));
+    }
+
+    private void updatePauseButtonStyle(boolean paused) {
+        if (btnPause == null) return;
+        btnPause.setText(paused ? "Reanudar" : "Pausar");
+        btnPause.setBackground(paused ? new Color(185, 115, 25) : new Color(45, 70, 115));
+    }
+
+    private int selectClosestSpeedIndex() {
+        long initDelay = (missionContext != null) ? missionContext.getBackend().getStepDelayMs() : 12L;
+        if (initDelay < 0) return 2;
+        int bestIdx = 2;
+        long bestDiff = Long.MAX_VALUE;
+        for (int i = 0; i < SPEED_DELAYS_MS.length; i++) {
+            long diff = Math.abs(SPEED_DELAYS_MS[i] - initDelay);
+            if (diff < bestDiff) {
+                bestDiff = diff;
+                bestIdx = i;
+            }
+        }
+        return bestIdx;
+    }
+
     private JPanel buildBottomLegendBar() {
         JPanel legend = new JPanel(new FlowLayout(FlowLayout.CENTER, 16, 5));
         legend.setBackground(PANEL_BG);
@@ -367,6 +493,7 @@ public class RescueMonitorGui extends JFrame implements MissionContext.Observer,
         legend.add(legendChip("Muro", COLOR_OBSTACLE));
         legend.add(legendChip("Frontera libre", COLOR_FREE_FRONTIER));
         legend.add(legendChip("Visitada", COLOR_VISITED));
+        legend.add(legendChip("Frontera sellada BFS-Coarse", COLOR_COARSE_BLOCKED));
         legend.add(legendChip("Plan A*", COLOR_PLAN));
         return legend;
     }
@@ -437,7 +564,9 @@ public class RescueMonitorGui extends JFrame implements MissionContext.Observer,
                            GridBumpers bumpers, GridEnergy energy, int steps,
                            PathPlanner planner, List<GridPosition> rescued) {
         long now = System.currentTimeMillis();
-        boolean forceRender = steps <= 1
+        boolean pausedNow = missionContext != null && missionContext.isPaused();
+        boolean forceRender = pausedNow
+                || steps <= 1
                 || (current != null && target != null && current.equals(target.getPosition()));
         if (!forceRender && (now - lastRenderTimestampMs) < MIN_RENDER_INTERVAL_MS) {
             return;
@@ -454,8 +583,9 @@ public class RescueMonitorGui extends JFrame implements MissionContext.Observer,
 
         Map<GridPosition, CellType> cellsCopy;
         Map<GridPosition, Integer> visitsCopy;
-        if (current != null && ((maxX - minX) > 140 || (maxY - minY) > 140)) {
-            // En mapas masivos (M2/M3), copiar solo el viewport visible (91x91) para evitar O(N^2)
+        Map<GridPosition, CellType> knownRef = mentalMap.getKnownCells();
+        if (current != null && knownRef.size() > MAX_FULL_SNAPSHOT_CELLS && !fullMapView) {
+            // En mapas masivos con >35k celdas descubiertas y modo cámara, copiar solo el viewport 91x91
             int halfSpan = 45;
             cellsCopy = new HashMap<>(2048);
             visitsCopy = new HashMap<>(2048);
@@ -473,7 +603,7 @@ public class RescueMonitorGui extends JFrame implements MissionContext.Observer,
                 }
             }
         } else {
-            cellsCopy = new HashMap<>(mentalMap.getKnownCells());
+            cellsCopy = new HashMap<>(knownRef);
             visitsCopy = new HashMap<>(mentalMap.getVisitCounts());
         }
 
@@ -481,6 +611,8 @@ public class RescueMonitorGui extends JFrame implements MissionContext.Observer,
         int aStarCalls = planner.getReplanCount();
         int expanded = planner.getTotalExpandedNodes();
         String heuristicLabel = planner.getHeuristicModeLabel();
+        int coarseStepSnap = planner.getCoarseStep();
+        List<int[]> blockedEdgesSnap = planner.getBlockedCoarseEdgesSnapshot();
         List<GridPosition> rescuedCopy = new ArrayList<>(rescued);
 
         SwingUtilities.invokeLater(() -> {
@@ -494,6 +626,8 @@ public class RescueMonitorGui extends JFrame implements MissionContext.Observer,
                 this.agentPosition = current;
                 this.currentObjective = target;
                 this.plannedActions = planCopy;
+                this.snapshotCoarseStep = coarseStepSnap;
+                this.snapshotBlockedCoarseEdges = blockedEdgesSnap;
                 this.rescuedPositions = rescuedCopy;
 
                 if (current != null && (trajectory.isEmpty() || !trajectory.get(trajectory.size() - 1).equals(current))) {
@@ -606,13 +740,17 @@ public class RescueMonitorGui extends JFrame implements MissionContext.Observer,
             int viewMinY = mapMinY;
             int viewMaxY = mapMaxY;
 
-            // En mapas enormes (>140 celdas de ancho/alto), hacer zoom centrado en el agente para legibilidad
-            if (agentPosition != null && ((viewMaxX - viewMinX) > 140 || (viewMaxY - viewMinY) > 140)) {
+            if (!fullMapView && agentPosition != null) {
                 int halfSpan = 45;
                 viewMinX = agentPosition.getX() - halfSpan;
                 viewMaxX = agentPosition.getX() + halfSpan;
                 viewMinY = agentPosition.getY() - halfSpan;
                 viewMaxY = agentPosition.getY() + halfSpan;
+            } else if (knownWorldWidth > 0 && knownWorldHeight > 0) {
+                viewMinX = 0;
+                viewMinY = 0;
+                viewMaxX = knownWorldWidth - 1;
+                viewMaxY = knownWorldHeight - 1;
             } else {
                 viewMinX = Math.min(viewMinX, 0);
                 viewMinY = Math.min(viewMinY, 0);
@@ -664,6 +802,65 @@ public class RescueMonitorGui extends JFrame implements MissionContext.Observer,
                 for (int r = 0; r <= rows; r++) {
                     int y = offsetY + (int) Math.round(r * cellSize);
                     g2.drawLine(offsetX, y, offsetX + drawW, y);
+                }
+            }
+
+            // Visualización de bloques y fronteras selladas de BFS-Coarse
+            if (showCoarseBlocks && snapshotCoarseStep > 1) {
+                int cs = snapshotCoarseStep;
+                if (cs * cellSize >= 12) {
+                    g2.setColor(COLOR_COARSE_GRID);
+                    g2.setStroke(new BasicStroke(1.0f));
+                    int firstBlockX = Math.max(0, (viewMinX / cs) * cs);
+                    for (int bx = firstBlockX; bx <= viewMaxX + 1; bx += cs) {
+                        if (bx >= viewMinX && bx <= viewMaxX + 1) {
+                            int px = offsetX + (int) Math.round((bx - viewMinX) * cellSize);
+                            g2.drawLine(px, offsetY, px, offsetY + drawH);
+                        }
+                    }
+                    int firstBlockY = Math.max(0, (viewMinY / cs) * cs);
+                    for (int by = firstBlockY; by <= viewMaxY + 1; by += cs) {
+                        if (by >= viewMinY && by <= viewMaxY + 1) {
+                            int py = offsetY + (int) Math.round((by - viewMinY) * cellSize);
+                            g2.drawLine(offsetX, py, offsetX + drawW, py);
+                        }
+                    }
+                }
+
+                if (!snapshotBlockedCoarseEdges.isEmpty()) {
+                    g2.setColor(COLOR_COARSE_BLOCKED);
+                    g2.setStroke(new BasicStroke((float) Math.max(2.0, cellSize * 0.45)));
+                    for (int[] edge : snapshotBlockedCoarseEdges) {
+                        int x0 = edge[0] * cs;
+                        int y0 = edge[1] * cs;
+                        int x1 = x0 + cs;
+                        int y1 = y0 + cs;
+                        int mask = edge[2];
+                        if (x1 < viewMinX || x0 > viewMaxX + 1 || y1 < viewMinY || y0 > viewMaxY + 1) {
+                            continue;
+                        }
+                        int px0 = offsetX + (int) Math.round((Math.max(viewMinX, x0) - viewMinX) * cellSize);
+                        int px1 = offsetX + (int) Math.round((Math.min(viewMaxX + 1, x1) - viewMinX) * cellSize);
+                        int py0 = offsetY + (int) Math.round((Math.max(viewMinY, y0) - viewMinY) * cellSize);
+                        int py1 = offsetY + (int) Math.round((Math.min(viewMaxY + 1, y1) - viewMinY) * cellSize);
+
+                        if ((mask & 1) != 0 && y0 >= viewMinY && y0 <= viewMaxY + 1) { // NORTH
+                            int py = offsetY + (int) Math.round((y0 - viewMinY) * cellSize);
+                            g2.drawLine(px0, py, px1, py);
+                        }
+                        if ((mask & 2) != 0 && x1 >= viewMinX && x1 <= viewMaxX + 1) { // EAST
+                            int px = offsetX + (int) Math.round((x1 - viewMinX) * cellSize);
+                            g2.drawLine(px, py0, px, py1);
+                        }
+                        if ((mask & 4) != 0 && y1 >= viewMinY && y1 <= viewMaxY + 1) { // SOUTH
+                            int py = offsetY + (int) Math.round((y1 - viewMinY) * cellSize);
+                            g2.drawLine(px0, py, px1, py);
+                        }
+                        if ((mask & 8) != 0 && x0 >= viewMinX && x0 <= viewMaxX + 1) { // WEST
+                            int px = offsetX + (int) Math.round((x0 - viewMinX) * cellSize);
+                            g2.drawLine(px, py0, px, py1);
+                        }
+                    }
                 }
             }
 

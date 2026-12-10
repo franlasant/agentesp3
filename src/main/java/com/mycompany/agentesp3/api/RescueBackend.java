@@ -43,4 +43,10 @@ public interface RescueBackend {
     // Control del run
     RunControl getRunStatus(long runId) throws DbaException;
     void closeRun(long runId) throws DbaException;
+
+    // Hooks opcionales de visualización y ritmo (simulador local)
+    default int getKnownWorldWidth() { return -1; }
+    default int getKnownWorldHeight() { return -1; }
+    default long getStepDelayMs() { return -1L; }
+    default void setStepDelayMs(long delayMs) {}
 }

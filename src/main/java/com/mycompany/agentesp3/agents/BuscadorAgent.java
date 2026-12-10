@@ -247,6 +247,7 @@ public class BuscadorAgent extends Agent {
         }
 
         private void navigateOneStepTowardsObjective() {
+            context.applyUiPacing();
             try {
                 // 1. Lectura mínima de sensores (4 POSTs -> 1-2 POSTs por paso):
                 //    - Sincronización completa solo al inicio o tras REJECTED/recuperación incierta.

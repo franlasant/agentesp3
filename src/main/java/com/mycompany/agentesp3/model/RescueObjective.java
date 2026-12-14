@@ -55,6 +55,7 @@ public final class RescueObjective {
         return new RescueObjective(kind, id, pos);
     }
 
+    /** Serializa el objetivo a JSON plano para enviarlo en el {@code INFORM_REF} de Rudolph al Buscador. */
     public JSONObject toJson() {
         JSONObject obj = new JSONObject();
         obj.put("kind", kind.name());

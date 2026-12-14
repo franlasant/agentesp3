@@ -44,6 +44,7 @@ public final class GridBumpers {
         };
     }
 
+    /** Devuelve {@code true} si el movimiento {@code action} está libre de muro en ese flanco. */
     public boolean isSafe(GridAction action) {
         return !isBlocked(action);
     }

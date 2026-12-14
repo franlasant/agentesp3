@@ -43,6 +43,7 @@ public class Main {
                 ? String.join(" ", Arrays.copyOfRange(args, 1, args.length)).trim()
                 : null;
 
+        // Modo 0: servidor Main-Container JADE persistente (opcional para múltiples terminales)
         if ("server".equalsIgnoreCase(mode) || "platform".equalsIgnoreCase(mode)) {
             startJadeMainContainerServer();
             return;
@@ -56,6 +57,7 @@ public class Main {
             }
         }
 
+        // Modo 1: simulador local offline con 4 agentes JADE reales + MockRescueBackend
         if ("sim".equalsIgnoreCase(mode) || "gui".equalsIgnoreCase(mode) || "demo".equalsIgnoreCase(mode)) {
             int scenario = 1;
             if (arg2 != null && !arg2.isBlank()) {
@@ -77,7 +79,7 @@ public class Main {
             return;
         }
 
-        // Modo producción contra servidor DBA Lab
+        // Modo 2: ejecución real contra el servidor DBA Lab (descubre retos RESCUE y arranca los 4 agentes)
         try {
             DbaClient client = DbaClient.fromEnvOrConfig();
             System.out.println("URL DBA Lab: " + client.getBaseUrl());
@@ -159,7 +161,8 @@ public class Main {
                 container = rt.createMainContainer(p);
             }
 
-            // Arrancar primero receptores (Elfo, Rudolph, Buscador) y finalmente Santa (emisor del CFP)
+            // Orden de arranque: primero receptores (Elfo, Rudolph, Buscador) para garantizar
+            // sus colas activas antes de que Santa envíe el CFP inicial en conv-santa-mission.
             AgentController elfo = container.createNewAgent(
                     context.getElfoName(),
                     "com.mycompany.agentesp3.agents.ElfoTraductorAgent", null);

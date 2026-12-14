@@ -95,6 +95,16 @@ public class PathPlanner {
     private boolean[] localBlocked = new boolean[0];
     private int[] localQueue = new int[0];
 
+    /**
+     * Nodo de búsqueda A* con ordenación determinista multi-criterio:
+     * <ol>
+     *   <li>Menor coste total {@code f = g + h} (prioriza la heurística BFS).</li>
+     *   <li>Menor {@code g} (desempata hacia el camino ya recorrido más corto).</li>
+     *   <li>Menor {@code visits} (evita oscilar o repetir celdas ya pisadas).</li>
+     *   <li>Mayor {@code unknownNeighbors} (prefiere fronteras sin explorar).</li>
+     *   <li>Orden FIFO {@code sequenceOrder} para garantizar determinismo.</li>
+     * </ol>
+     */
     private static final class SearchNode implements Comparable<SearchNode> {
         final GridPosition position;
         final SearchNode parent;
@@ -134,7 +144,13 @@ public class PathPlanner {
     }
 
     /**
-     * Decide la siguiente acción cardinal para avanzar hacia 'target' usando el mapa mental persistente.
+     * Decide la siguiente acción cardinal para avanzar hacia {@code target} usando el mapa mental persistente:
+     * <ul>
+     *   <li>En mapas masivos (área envolvente &gt; 160.000 celdas, ej. M2 y M3), delega en la
+     *       planificación jerárquica {@code COARSE_BFS} de 2 niveles.</li>
+     *   <li>En mapas manejables (ej. M1 100×100), reutiliza el plan A* cacheado si el agente está en
+     *       {@code expectedPosition}, o replanifica con heurística {@code BFS_EXACT} sobre {@code int[]}.</li>
+     * </ul>
      */
     public Optional<GridAction> findNextAction(GridPosition start, GridPosition target, MentalMap mentalMap) {
         if (start == null || target == null || mentalMap == null || start.equals(target)) {
@@ -214,6 +230,17 @@ public class PathPlanner {
     // PLANIFICACIÓN JERÁRQUICA PARA MAPAS MASIVOS (M2 1.000x1.000 / M3 10.000x10.000)
     // =========================================================================
 
+    /**
+     * Planificador jerárquico de 2 niveles para mapas masivos (M2/M3):
+     * <ol>
+     *   <li>Si estamos junto al objetivo, entra directo.</li>
+     *   <li>Si estamos en el vecindario 3×3 de macro-celdas del objetivo, ejecuta un BFS fino local exacto.</li>
+     *   <li>En el resto de casos, consulta el BFS global sobre macro-celdas ({@code coarseDist}), elige el
+     *       mejor macro-vecino con arista abierta y resuelve un BFS fino S×S hasta esa frontera.</li>
+     *   <li>Si los muros sellan la frontera elegida, activa el bit correspondiente en {@code coarseBlockedEdges}
+     *       y recalcula el BFS global en ~1-2 ms.</li>
+     * </ol>
+     */
     private Optional<GridAction> findNextActionHierarchical(GridPosition start, GridPosition target, MentalMap mentalMap) {
         if (!mentalMap.isTransitable(target)) {
             return Optional.empty();
@@ -337,6 +364,10 @@ public class PathPlanner {
         return fallback.isEmpty() ? Optional.empty() : Optional.of(fallback.get(0));
     }
 
+    /**
+     * Inicializa la rejilla gruesa persistente adaptada a la escala del mapa:
+     * M2 (&le;1.200) usa bloques 5×5 (rejilla 250×250) y M3 (&le;10.499) usa bloques 25×25 (rejilla 420×420).
+     */
     private void ensureCoarseGridInitialized(GridPosition start, GridPosition target, MentalMap mentalMap) {
         int maxCoord = Math.max(
                 Math.max(Math.max(start.getX(), start.getY()), Math.max(target.getX(), target.getY())),
@@ -737,6 +768,10 @@ public class PathPlanner {
         return (gWidth * gHeight) > BFS_MAX_BOUNDING_AREA;
     }
 
+    /**
+     * A* sobre las celdas {@link CellType#FREE} conocidas hasta alcanzar {@code target}
+     * o la mejor celda frontera alcanzable (estilo exploración incremental).
+     */
     private List<GridAction> searchKnownMap(GridPosition start, GridPosition target, MentalMap mentalMap) {
         replanCount++;
 
@@ -792,6 +827,10 @@ public class PathPlanner {
         return Collections.emptyList();
     }
 
+    /**
+     * Atajo greedy seguro: si un vecino libre inmediato es frontera y reduce estrictamente
+     * la heurística BFS respecto a {@code start}, avanza sin esperar a reconstruir un plan A* completo.
+     */
     private GridAction findDirectForwardFrontier(GridPosition start, GridPosition target, MentalMap mentalMap) {
         if (!mentalMap.isTransitable(target)) {
             return null;
@@ -819,6 +858,10 @@ public class PathPlanner {
         return bestAction;
     }
 
+    /**
+     * Recalcula el BFS exacto 1×1 solo cuando cambia el objetivo, aparece algún obstáculo nuevo
+     * ({@code obstacleCount}) o la envolvente crece fuera de la ventana cacheada.
+     */
     private void ensureExactBfsReady(GridPosition start, GridPosition target, MentalMap mentalMap) {
         int gMinX = Math.min(Math.min(mentalMap.getMinX(), start.getX()), target.getX()) - 1;
         int gMaxX = Math.max(Math.max(mentalMap.getMaxX(), start.getX()), target.getX()) + 1;
@@ -850,6 +893,10 @@ public class PathPlanner {
         }
     }
 
+    /**
+     * BFS inverso exacto 1×1 desde {@code target} sobre arrays primitivos ({@code winDist}, {@code winBlocked})
+     * asumiendo transitables las celdas {@code UNKNOWN}, evitando crear objetos durante la búsqueda.
+     */
     private void computeExactBfs(GridPosition target, MentalMap mentalMap,
                                  int minX, int maxX, int minY, int maxY) {
         bfsComputations++;

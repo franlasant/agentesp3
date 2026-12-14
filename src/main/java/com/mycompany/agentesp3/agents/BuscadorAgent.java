@@ -368,10 +368,24 @@ public class BuscadorAgent extends Agent {
         /**
          * PASO 3: Avanza un paso hacia el objetivo actual ({@code REINDEER} o {@code CABIN})
          * optimizando lecturas HTTP y conservando el {@link MentalMap} acumulado.
+         *
+         * <p>Subfases de cada iteración:
+         * <ol>
+         *   <li><b>Lectura mínima de sensores (4 POSTs → 1-2 POSTs/paso):</b> sincronización completa al inicio
+         *       o tras resincronizar; en celdas con vecinos {@code UNKNOWN} solo lee {@code grid.bumpers};
+         *       en celdas con los 4 vecinos ya conocidos usa bumpers sintéticos (0 POSTs de percepción).</li>
+         *   <li><b>Verificación oficial de llegada:</b> al pisar el objetivo consulta {@code grid.position}
+         *       (y energía si aplica) en DBA Lab antes de avanzar a Rudolph ({@code step=4}) o Santa ({@code step=5}).</li>
+         *   <li><b>Comprobación preventiva de energía finita</b> antes de emitir movimiento.</li>
+         *   <li><b>Selección y ejecución de movimiento seguro:</b> planifica con {@link PathPlanner},
+         *       ejecuta {@code principalMove} (resincronizando ante {@code ACTION_NOT_RECORDED} tras 503)
+         *       y actualiza posición y energía locales si fue {@code APPLIED}.</li>
+         * </ol>
          */
         private void navigateOneStepTowardsObjective() {
             context.applyUiPacing();
             try {
+                // 1. Percepción optimizada: full sync, solo bumpers o bumpers sintéticos
                 if (forceFullSensorSync || localPos == null) {
                     this.gridState = backend.principalReadSensors(
                             runId, currentObjective.getPosition(), true, true, true, gridState);
@@ -390,6 +404,7 @@ public class BuscadorAgent extends Agent {
                 } else {
                     boolean needBumpers = mentalMap.countUnknownNeighbors(localPos) > 0;
                     if (needBumpers) {
+                        // Solo necesitamos bumpers para descubrir vecinos UNKNOWN; posición y energía se mantienen locales
                         this.gridState = backend.principalReadSensors(
                                 runId, currentObjective.getPosition(), false, true, false, gridState);
                         if (gridState.getControl() != null) {
@@ -402,6 +417,7 @@ public class BuscadorAgent extends Agent {
                         this.lastMoveControl = gridState.getControl();
                         mentalMap.updateFromPerceptions(localPos, gridState.getBumpers());
                     } else {
+                        // Los 4 vecinos ya están en MentalMap: 0 peticiones HTTP de sensores en este paso
                         GridBumpers synthetic = mentalMap.buildSyntheticBumpers(localPos);
                         this.gridState = new GridState(localPos, currentObjective.getPosition(),
                                 synthetic, localEnergy, lastMoveControl);
@@ -413,7 +429,7 @@ public class BuscadorAgent extends Agent {
                         gridState.getBumpers(), localEnergy, totalSteps, planner,
                         new ArrayList<>(rescuedPositions));
 
-                // Verificar llegada oficial en DBA Lab antes de confirmar a Rudolph o declarar a Santa
+                // 2. Verificación oficial de llegada en DBA Lab antes de confirmar a Rudolph o declarar a Santa
                 if (localPos.equals(currentObjective.getPosition())) {
                     boolean checkEnergy = localEnergy != null && localEnergy.isFinite();
                     this.gridState = backend.principalReadSensors(
@@ -429,6 +445,7 @@ public class BuscadorAgent extends Agent {
                     this.localEnergy = gridState.getEnergy();
                     this.lastMoveControl = gridState.getControl();
 
+                    // Si el servidor discrepa de nuestra posición local, forzamos resincronización y replanificamos
                     if (!gridState.isAtTarget()) {
                         System.err.println("[Buscador] Desajuste de posición oficial (" + localPos
                                 + " != " + currentObjective.getPosition() + "). Resincronizando sensores...");
@@ -447,11 +464,13 @@ public class BuscadorAgent extends Agent {
                     return;
                 }
 
+                // 3. Control preventivo de energía antes de mover
                 if (localEnergy != null && !localEnergy.hasEnergy()) {
                     abortMission(true, "Energía agotada antes de alcanzar " + currentObjective);
                     return;
                 }
 
+                // 4. Selección de acción segura y ejecución del movimiento en DBA Lab
                 GridAction nextAction = selectValidatedSafeAction();
                 if (nextAction == null) {
                     abortMission(true, "Sin camino seguro disponible hacia " + currentObjective);
@@ -462,6 +481,7 @@ public class BuscadorAgent extends Agent {
                 try {
                     moveCtrl = backend.principalMove(runId, nextAction);
                 } catch (DbaException moveEx) {
+                    // Tras un 503 RESULT_UNCONFIRMED en el que /actions/last no registró el paso, resincronizar
                     if ("ACTION_NOT_RECORDED".equals(moveEx.getErrorCode())) {
                         System.err.println("[Buscador] Movimiento incierto no registrado (" + nextAction
                                 + "). Resincronizando sensores...");
@@ -481,6 +501,7 @@ public class BuscadorAgent extends Agent {
                 }
 
                 if ("APPLIED".equalsIgnoreCase(moveCtrl.getActionStatus())) {
+                    // Actualizar posición y energía locales sin gastar POSTs adicionales en el siguiente ciclo
                     totalSteps++;
                     localPos = localPos.neighbor(nextAction);
                     if (localEnergy != null && localEnergy.isFinite()) {
@@ -492,6 +513,7 @@ public class BuscadorAgent extends Agent {
                                 totalSteps, localPos, currentObjective, localEnergy, planner.getHeuristicModeLabel());
                     }
                 } else {
+                    // Movimiento rechazado por el servidor (ej. obstáculo inesperado): forzar lectura real completa
                     System.err.println("[Buscador] Movimiento no aplicado (status=" + moveCtrl.getActionStatus()
                             + ", reason=" + moveCtrl.getReasonCode() + "). Resincronizando sensores...");
                     this.forceFullSensorSync = true;
@@ -636,6 +658,11 @@ public class BuscadorAgent extends Agent {
             updateState("NAVEGANDO", label);
         }
 
+        /**
+         * Consulta {@link PathPlanner} y valida que la acción elegida no choque con los bumpers actuales.
+         * Si una dirección propuesta estuviera bloqueada según los bumpers reales, marca el obstáculo
+         * en {@link MentalMap}, invalida el plan y replanifica (hasta 4 direcciones cardinales).
+         */
         private GridAction selectValidatedSafeAction() {
             for (int attempt = 0; attempt < 4; attempt++) {
                 Optional<GridAction> planned = planner.findNextAction(

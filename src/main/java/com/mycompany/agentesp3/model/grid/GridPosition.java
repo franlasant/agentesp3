@@ -32,6 +32,7 @@ public final class GridPosition {
         return y;
     }
 
+    /** Devuelve la posición adyacente al aplicar una acción cardinal. */
     public GridPosition neighbor(GridAction action) {
         Objects.requireNonNull(action, "La acción no puede ser nula.");
         return new GridPosition(this.x + action.getDx(), this.y + action.getDy());
@@ -51,6 +52,7 @@ public final class GridPosition {
         return null;
     }
 
+    /** Calcula la distancia L1 (Manhattan) hasta {@code other} (usada en desempates y fallback). */
     public int manhattanDistance(GridPosition other) {
         if (other == null) {
             return Integer.MAX_VALUE;

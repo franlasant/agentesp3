@@ -42,6 +42,7 @@ public final class GridEnergy {
         return "FINITE".equalsIgnoreCase(mode);
     }
 
+    /** Indica si aún queda energía disponible ({@code true} siempre si el modo es {@code UNLIMITED}). */
     public boolean hasEnergy() {
         return !isFinite() || remaining > 0;
     }

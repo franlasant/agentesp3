@@ -93,6 +93,10 @@ public class DbaClient {
         logEvent("Cliente DBA Lab inicializado (" + this.baseUrl + "), delay=" + this.requestDelayMs + " ms");
     }
 
+    /**
+     * Carga credenciales y retardo respetando prioridad: variables de entorno
+     * ({@code DBA_LAB_URL}, {@code DBA_TOKEN}, {@code DBA_REQUEST_DELAY_MS}) y luego {@code config.properties}.
+     */
     public static DbaClient fromEnvOrConfig() {
         String url = System.getenv("DBA_LAB_URL");
         String token = System.getenv("DBA_TOKEN");
@@ -288,6 +292,10 @@ public class DbaClient {
     // 2. CICLO DE VIDA DEL RUN
     // =========================================================================
 
+    /**
+     * Inicia una nueva partida en DBA Lab ({@code POST /api/v1/runs}) cerrando antes cualquier
+     * run huérfano guardado en {@code .active_run_id} para no agotar el cupo de partidas activas.
+     */
     public RunControl startRun(long challengeId) throws DbaException {
         closePreviousOrphanRunIfNeeded();
         lastConfirmedActionIds.clear();
@@ -354,7 +362,8 @@ public class DbaClient {
     }
 
     /**
-     * Ejecuta una acción para un participante concreto con recuperación idempotente ante 503/red.
+     * Ejecuta una acción para un participante concreto ({@code POST .../actions}) con recuperación
+     * idempotente ante {@code 503 RESULT_UNCONFIRMED} o corte de red mediante {@code /actions/last}.
      */
     public RunControl sendParticipantAction(long runId, long agentTypeId, String actionCode, JSONObject requestBody)
             throws DbaException {
@@ -601,6 +610,7 @@ public class DbaClient {
     // 5. CONTROL TÉRMICO SINCRONIZADO, HTTP Y CIERRE DE RUNS HUÉRFANOS
     // =========================================================================
 
+    /** Registra un {@code ShutdownHook} en la JVM para cerrar limpiamente el run activo ante Ctrl+C. */
     private void registerJvmShutdownHook() {
         if (shutdownHookRegistered.compareAndSet(false, true)) {
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
@@ -671,6 +681,10 @@ public class DbaClient {
         }
     }
 
+    /**
+     * Sincroniza la tasa global de peticiones entre hilos de agentes para respetar el retardo
+     * configurado ({@code DEFAULT_REQUEST_DELAY_MS = 500 ms}) y evitar respuestas {@code 409 RUN_BUSY}.
+     */
     private void applyGlobalRequestDelay() {
         if (this.requestDelayMs <= 0) {
             return;
@@ -689,6 +703,10 @@ public class DbaClient {
         }
     }
 
+    /**
+     * Envía una petición HTTP respetando el limitador de tasa global, reintentando automáticamente
+     * ante {@code 409 RUN_BUSY} (backoff incremental) y ante fallos transitorios de red si {@code retryable=true}.
+     */
     private String sendRequest(HttpRequest request, boolean retryable) throws DbaException {
         int maxAttempts = retryable ? 3 : 1;
         int busyRetries = 0;

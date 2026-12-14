@@ -17,11 +17,21 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Contexto compartido en la JVM entre los 4 agentes locales de una misión de rescate.
- * Suministra el backend activo (DBA Lab o Mock), los nombres locales JADE de los pares
- * y los hooks de observabilidad para la GUI Swing y los tests de integración.
+ *
+ * <p><b>Regla estricta de aislamiento (Pr3.pdf):</b> por {@code MissionContext} <b>NO</b> se comparte
+ * ningún dato de la partida ({@code runId}, coordenadas de renos/cabaña, confirmaciones ni traducciones).
+ * Toda la coordinación entre agentes viaja exclusivamente por mensajes FIPA ACL.
+ *
+ * <p>Sus tres únicas funciones son:
+ * <ol>
+ *   <li><b>Configuración de arranque:</b> entregar el {@link RescueBackend} y los nombres locales JADE de cada rol.</li>
+ *   <li><b>Observabilidad pasiva:</b> notificar eventos a {@code RescueMonitorGui} y a {@code RescueSquadIntegrationTest}.</li>
+ *   <li><b>Control interactivo de visualización:</b> gestionar pausa, avance paso a paso (+1) y velocidad en vivo.</li>
+ * </ol>
  */
 public final class MissionContext {
 
+    /** Interfaz de observadores pasivos (GUI Swing y tests de integración). */
     public interface Observer {
         default void onAgentState(String agentRole, String state, String detail) {}
         default void onRunUpdated(long runId, RunControl control) {}
@@ -90,6 +100,10 @@ public final class MissionContext {
     public String getRudolphName() { return rudolphName; }
     public String getElfoName() { return elfoName; }
 
+    // =========================================================================
+    // NOTIFICACIÓN A OBSERVADORES Y FINALIZACIÓN DE MISIÓN
+    // =========================================================================
+
     public void setObserver(Observer observer) {
         this.observer = observer;
     }
@@ -126,6 +140,10 @@ public final class MissionContext {
         }
     }
 
+    /**
+     * Registra el desenlace definitivo (éxito o fallo), desbloquea la pausa si estaba activa,
+     * notifica al observador y libera {@link #awaitCompletion(long, TimeUnit)}.
+     */
     public void markMissionFinished(boolean success, String summary, RunControl control) {
         if (missionSucceeded.compareAndSet(null, success)) {
             finalSummary.set(summary != null ? summary : "");
@@ -141,6 +159,10 @@ public final class MissionContext {
             completionLatch.countDown();
         }
     }
+
+    // =========================================================================
+    // CONTROLES EN VIVO DE LA GUI (PAUSA, +1 PASO Y RETARDO ENTRE PASOS)
+    // =========================================================================
 
     public boolean isPaused() {
         return paused;
@@ -175,6 +197,11 @@ public final class MissionContext {
         }
     }
 
+    /**
+     * Bloquea al Buscador antes de cada paso si el usuario pulsó Pausa en la GUI
+     * (permitiendo avanzar exactamente un paso con {@link #requestSingleStep()}) y aplica
+     * el retardo interactivo configurado con el slider de velocidad.
+     */
     public void applyUiPacing() {
         if (paused) {
             synchronized (pauseLock) {

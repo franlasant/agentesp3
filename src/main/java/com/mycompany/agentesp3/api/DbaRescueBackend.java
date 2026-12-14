@@ -22,6 +22,10 @@ public class DbaRescueBackend implements RescueBackend {
     private final long principalTypeId;
     private final boolean principalHasEnergy;
 
+    /**
+     * Resuelve los {@code agentTypeId} oficiales de cada rol ({@code SANTA}, {@code RUDOLPH}, {@code PRINCIPAL})
+     * y detecta si el reto dispone del sensor opcional {@code grid.energy}.
+     */
     public DbaRescueBackend(DbaClient client, RescueChallengeInfo challengeInfo) {
         this.client = Objects.requireNonNull(client, "DbaClient no puede ser nulo");
         this.challengeInfo = Objects.requireNonNull(challengeInfo, "RescueChallengeInfo no puede ser nulo");
@@ -41,36 +45,43 @@ public class DbaRescueBackend implements RescueBackend {
         client.setEventListener(listener);
     }
 
+    /** Rol SANTA: crea una nueva partida ({@code POST /api/v1/runs}). */
     @Override
     public RunControl startRun() throws DbaException {
         return client.startRun(challengeInfo.getChallengeId());
     }
 
+    /** Rol SANTA: ejecuta {@code grid.rescue.validate} para el sorteo de candidato. */
     @Override
     public RunControl santaValidate(long runId) throws DbaException {
         return client.santaValidate(runId, santaTypeId);
     }
 
+    /** Rol SANTA: ejecuta {@code grid.rescue.deliver} para verificar la llegada final a la cabaña. */
     @Override
     public RunControl santaDeliver(long runId) throws DbaException {
         return client.santaDeliver(runId, santaTypeId);
     }
 
+    /** Rol RUDOLPH: activa el primer objetivo ({@code grid.rescue.next-objective}, {@code kind=FIRST}). */
     @Override
     public RunControl rudolphActivateFirst(long runId) throws DbaException {
         return client.rudolphActivateFirst(runId, rudolphTypeId);
     }
 
+    /** Rol RUDOLPH: confirma la recogida de un reno ({@code kind=CONFIRM}) y habilita el siguiente destino. */
     @Override
     public RunControl rudolphConfirmAndAdvance(long runId, int objectiveId) throws DbaException {
         return client.rudolphConfirmAndAdvance(runId, rudolphTypeId, objectiveId);
     }
 
+    /** Rol RUDOLPH: consulta el destino activo actual ({@code grid.rescue.objective}). */
     @Override
     public RescueObjective rudolphReadObjective(long runId) throws DbaException {
         return client.rudolphReadObjective(runId, rudolphTypeId);
     }
 
+    /** Rol PRINCIPAL (Buscador): lee selectivamente {@code grid.position}, {@code grid.bumpers} y {@code grid.energy}. */
     @Override
     public GridState principalReadSensors(long runId, GridPosition currentTarget,
                                           boolean readPosition, boolean readBumpers, boolean readEnergy,
@@ -79,6 +90,7 @@ public class DbaRescueBackend implements RescueBackend {
                 currentTarget, readPosition, readBumpers, readEnergy, previousState);
     }
 
+    /** Rol PRINCIPAL (Buscador): ejecuta una acción de desplazamiento cardinal ({@code grid.move.*}). */
     @Override
     public RunControl principalMove(long runId, GridAction action) throws DbaException {
         return client.principalMove(runId, principalTypeId, action);

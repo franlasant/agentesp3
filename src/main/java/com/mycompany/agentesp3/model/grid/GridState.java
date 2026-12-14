@@ -58,6 +58,7 @@ public class GridState {
     public GridEnergy getEnergy() { return energy; }
     public RunControl getControl() { return control; }
 
+    /** Comprueba si la posición actual coincide exactamente con el objetivo asignado por Rudolph. */
     public boolean isAtTarget() {
         return currentPosition != null && targetPosition != null && currentPosition.equals(targetPosition);
     }

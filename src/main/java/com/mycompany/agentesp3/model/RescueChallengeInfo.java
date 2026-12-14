@@ -72,6 +72,7 @@ public final class RescueChallengeInfo {
         this.participants = Collections.unmodifiableMap(new EnumMap<>(participants));
     }
 
+    /** Parsea el detalle JSON de {@code GET /api/v1/challenges/{id}} extrayendo los 3 roles oficiales. */
     public static RescueChallengeInfo fromDetailJson(JSONObject json) {
         long id = json.getLong("id");
         String name = json.optString("name", json.optString("title", json.optString("code", "Rescue-" + id)));
@@ -127,6 +128,7 @@ public final class RescueChallengeInfo {
         return info.getAgentTypeId();
     }
 
+    /** Comprueba que el reto incluya los 3 participantes obligatorios: SANTA, PRINCIPAL y RUDOLPH. */
     public boolean hasAllRescueRoles() {
         return participants.containsKey(RescueRole.SANTA)
                 && participants.containsKey(RescueRole.PRINCIPAL)

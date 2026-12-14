@@ -29,6 +29,7 @@ public class RunControl {
         this(runId, runStatus, reasonCode, remainingObjectives, actionStatus, -1L);
     }
 
+    /** Extrae {@code runId}, {@code runStatus}, {@code reasonCode} y {@code actionId} de cualquier respuesta DBA Lab. */
     public static RunControl fromJson(JSONObject json) {
         JSONObject ctrl = json.has("control") ? json.getJSONObject("control") : json;
         long id = ctrl.optLong("runId", json.optLong("runId", -1L));

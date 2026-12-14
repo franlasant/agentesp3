@@ -18,22 +18,29 @@ import java.util.Set;
  */
 public class MentalMap {
 
+    // Estado conocido del grid, frecuencia de visitas (anti-bucles) y conjunto de muros
     private final Map<GridPosition, CellType> cells = new HashMap<>();
     private final Map<GridPosition, Integer> visitCounts = new HashMap<>();
     private final Set<GridPosition> obstacles = new HashSet<>();
 
+    // Contador incremental para que PathPlanner detecte nuevos muros en O(1)
     private int obstacleCount = 0;
     private int minX = Integer.MAX_VALUE;
     private int maxX = Integer.MIN_VALUE;
     private int minY = Integer.MAX_VALUE;
     private int maxY = Integer.MIN_VALUE;
 
+    /** Registra la coordenada de un objetivo para incluirla en el rectángulo envolvente del mapa. */
     public void registerTarget(GridPosition target) {
         if (target != null) {
             expandBounds(target);
         }
     }
 
+    /**
+     * Marca la celda actual como {@link CellType#FREE}, incrementa su contador de visitas
+     * y actualiza las 4 celdas vecinas según los {@link GridBumpers} percibidos (si los hay).
+     */
     public void updateFromPerceptions(GridPosition current, GridBumpers bumpers) {
         if (current == null) {
             return;
@@ -53,6 +60,7 @@ public class MentalMap {
         }
     }
 
+    /** Marca explícitamente una celda como obstáculo (por ejemplo si un bumper rechaza el paso). */
     public void markObstacle(GridPosition pos) {
         if (pos != null) {
             setCell(pos, CellType.OBSTACLE);
@@ -82,18 +90,28 @@ public class MentalMap {
         return cells.getOrDefault(pos, CellType.UNKNOWN);
     }
 
+    /**
+     * Suposición optimista (estilo Frechet/D* Lite): una celda se considera transitable
+     * mientras no se haya observado como {@link CellType#OBSTACLE} ({@code FREE} o {@code UNKNOWN}).
+     */
     public boolean isTransitable(GridPosition pos) {
         return getCellType(pos) != CellType.OBSTACLE;
     }
 
+    /** Devuelve {@code true} solo si la celda ya se ha verificado como libre. */
     public boolean isKnownFree(GridPosition pos) {
         return getCellType(pos) == CellType.FREE;
     }
 
+    /**
+     * Identifica celdas frontera: ya confirmadas como libres, aún no pisadas y adyacentes
+     * a al menos una celda {@code UNKNOWN} desde la cual ampliar el mapa.
+     */
     public boolean isFrontier(GridPosition pos) {
         return isKnownFree(pos) && getVisitCount(pos) == 0 && countUnknownNeighbors(pos) > 0;
     }
 
+    /** Cuenta cuántos de los 4 vecinos cardinales de {@code pos} siguen siendo {@code UNKNOWN}. */
     public int countUnknownNeighbors(GridPosition pos) {
         int count = 0;
         for (GridAction action : GridAction.values()) {

@@ -26,13 +26,18 @@ public final class RescueProtocol {
     public static final String AGENT_RUDOLPH = "rudolph";
     public static final String AGENT_ELFO = "elfo";
 
-    // Identificadores de conversación (ConversationId)
+    // Identificadores de conversación (ConversationId): aíslan cada hilo lógico
+    // entre pares concretos de agentes (Pr3.tutorialComunicacion.pdf §§1 y 3)
+    // para evitar que se mezclen mensajes de Santa, Elfo y Rudolph.
     public static final String CONV_SANTA_MISSION = "conv-santa-mission";
     public static final String CONV_SANTA_DELIVERY = "conv-santa-delivery";
     public static final String CONV_ELF_TRANSLATION = "conv-elf-translation";
     public static final String CONV_RUDOLPH_RESCUE = "conv-rudolph-rescue";
 
-    // Protocolos FIPA estándar
+    // Protocolos de interacción FIPA estándar (Pr3.tutorialComunicacion.pdf §1):
+    // - FIPA_CONTRACT_NET (Santa <-> Buscador): CFP -> PROPOSE -> ACCEPT_PROPOSAL / REJECT_PROPOSAL.
+    // - FIPA_REQUEST (Buscador <-> Elfo/Rudolph y entrega a Santa): REQUEST -> (AGREE) -> INFORM / FAILURE.
+    // - Performativas transversales: NOT_UNDERSTOOD (formato/acto inválido) y CANCEL (cierre o aborto).
     public static final String PROTO_CONTRACT_NET = FIPANames.InteractionProtocol.FIPA_CONTRACT_NET;
     public static final String PROTO_REQUEST = FIPANames.InteractionProtocol.FIPA_REQUEST;
 
@@ -46,6 +51,8 @@ public final class RescueProtocol {
     public static final String FROM_SANTA_PREFIX = "Hyvää joulua ";
     public static final String FROM_SANTA_SUFFIX = " Nähdään pian";
 
+    // Excepción explícita (Pr3.pdf §3): Santa envía "HoHoHo!" en el INFORM final
+    // sin expresiones de inicio ni fin, y el Buscador lo interpreta directo sin Elfo.
     public static final String SANTA_FINAL_CHEER = "HoHoHo!";
 
     private static final Pattern RUN_ID_PATTERN = Pattern.compile("runId=(\\d+)");
@@ -141,6 +148,8 @@ public final class RescueProtocol {
 
     // =========================================================================
     // PAYLOADS ESTRUCTURADOS PARA LA COMUNICACIÓN CON RUDOLPH (SIN TRADUCCIÓN)
+    // Excepción de Pr3.pdf §3: en FIPA_REQUEST (conv-rudolph-rescue) no aplican
+    // las fórmulas Gen Z / finlandés ni pasa por el Elfo; se intercambian JSON.
     // =========================================================================
 
     public static String encodeStartRudolph(long runId) {

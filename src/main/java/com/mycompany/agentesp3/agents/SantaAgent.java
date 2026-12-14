@@ -59,6 +59,8 @@ public class SantaAgent extends Agent {
         private boolean finished = false;
         private long activeRunId = -1L;
 
+        // Plantillas para aislar las dos conversaciones de Santa con el Buscador:
+        // reclutamiento FIPA_CONTRACT_NET (conv-santa-mission) y entrega FIPA_REQUEST (conv-santa-delivery).
         private final MessageTemplate missionTemplate =
                 MessageTemplate.MatchConversationId(RescueProtocol.CONV_SANTA_MISSION);
         private final MessageTemplate deliveryTemplate =
@@ -86,6 +88,9 @@ public class SantaAgent extends Agent {
                 Thread.currentThread().interrupt();
             }
 
+            // Paso 0 (FIPA_CONTRACT_NET, Santa -> Buscador, conv-santa-mission):
+            // FIPA CFP (Call for Proposal) solicita propuestas para una acción.
+            // Se etiqueta con reply-with para trazabilidad y marco finlandés De Santa (Pr3.pdf §3).
             ACLMessage cfp = new ACLMessage(ACLMessage.CFP);
             cfp.addReceiver(new AID(context.getBuscadorName(), AID.ISLOCALNAME));
             cfp.setProtocol(RescueProtocol.PROTO_CONTRACT_NET);
@@ -101,6 +106,8 @@ public class SantaAgent extends Agent {
 
         private void handleVolunteerProposal() {
             updateState("ESPERANDO_PROPUESTA", "Esperando PROPOSE del buscador");
+            // Paso 1 (conv-santa-mission): blockingReceive filtrado por ConversationId o CANCEL
+            // para no avanzar hasta recibir la respuesta al CFP (Pr3.tutorialComunicacion.pdf §§2-4).
             MessageTemplate tpl = MessageTemplate.or(
                     missionTemplate,
                     MessageTemplate.MatchPerformative(ACLMessage.CANCEL));
@@ -110,12 +117,15 @@ public class SantaAgent extends Agent {
             }
             AclLogger.logReceive(getLocalName(), msg);
 
+            // FIPA CANCEL: el emisor comunica que aborta y ya no desea realizar la misión.
             if (msg.getPerformative() == ACLMessage.CANCEL) {
                 updateState("ABORTADO", "El buscador canceló antes de la validación: " + msg.getContent());
                 failAndClose("Misión cancelada antes de validación: " + msg.getContent(), null);
                 return;
             }
 
+            // En FIPA_CONTRACT_NET solo se acepta PROPOSE con formato finlandés Para Santa;
+            // en caso contrario se responde NOT_UNDERSTOOD vía createReply() manteniendo el hilo.
             if (msg.getPerformative() != ACLMessage.PROPOSE || !RescueProtocol.isToSanta(msg.getContent())) {
                 ACLMessage reply = msg.createReply(ACLMessage.NOT_UNDERSTOOD);
                 reply.setContent(RescueProtocol.wrapFromSanta("Invalid proposal format."));
@@ -131,11 +141,14 @@ public class SantaAgent extends Agent {
                 this.activeRunId = startCtrl.getRunId();
                 context.notifyRunUpdated(activeRunId, startCtrl);
 
+                // Regla de Pr3.pdf §4: Santa debe crear el run y validar antes de cualquier sensor/movimiento.
                 updateState("VALIDANDO", "Ejecutando grid.rescue.validate (runId=" + activeRunId + ")");
                 RunControl valCtrl = backend.santaValidate(activeRunId);
                 context.notifyRunUpdated(activeRunId, valCtrl);
 
                 if (valCtrl.isActive()) {
+                    // FIPA ACCEPT_PROPOSAL vía createReply(): acepta formalmente la propuesta en conv-santa-mission
+                    // conservando conversation-id/in-reply-to y entrega el runId en finlandés De Santa.
                     ACLMessage accept = msg.createReply(ACLMessage.ACCEPT_PROPOSAL);
                     accept.setContent(RescueProtocol.wrapFromSanta("Accepted runId=" + activeRunId + "."));
                     AclLogger.logSend(getLocalName(), accept);
@@ -143,6 +156,8 @@ public class SantaAgent extends Agent {
                     updateState("VALIDADO", "Candidato aceptado (runId=" + activeRunId + "). Esperando entrega.");
                     this.step = 2;
                 } else {
+                    // FIPA REJECT_PROPOSAL vía createReply(): rechaza la propuesta tras fallar el sorteo en DBA Lab,
+                    // terminando este intento según Pr3.pdf §4.
                     ACLMessage reject = msg.createReply(ACLMessage.REJECT_PROPOSAL);
                     reject.setContent(RescueProtocol.wrapFromSanta(
                             "Rejected runId=" + activeRunId + " reason=" + valCtrl.getReasonCode() + "."));
@@ -156,6 +171,7 @@ public class SantaAgent extends Agent {
                 }
             } catch (DbaException e) {
                 tryCloseActiveRun();
+                // FIPA REJECT_PROPOSAL ante error de laboratorio: cierra la negociación manteniendo el hilo ACL.
                 ACLMessage reject = msg.createReply(ACLMessage.REJECT_PROPOSAL);
                 reject.setContent(RescueProtocol.wrapFromSanta("Rejected error=" + e.getErrorCode() + "."));
                 AclLogger.logSend(getLocalName(), reject);
@@ -165,12 +181,14 @@ public class SantaAgent extends Agent {
         }
 
         private void handleDeliveryDeclaration() {
+            // Paso 2 (conv-santa-delivery, FIPA_REQUEST): espera bloqueante de la declaración de entrega.
             ACLMessage msg = myAgent.blockingReceive(deliveryTemplate);
             if (msg == null) {
                 return;
             }
             AclLogger.logReceive(getLocalName(), msg);
 
+            // FIPA CANCEL o FAILURE: el Buscador abortó en ruta; Santa cierra el run activo en DBA Lab.
             if (msg.getPerformative() == ACLMessage.CANCEL || msg.getPerformative() == ACLMessage.FAILURE) {
                 updateState("ABORTADO", "El buscador abortó la misión: " + msg.getContent());
                 tryCloseActiveRun();
@@ -179,6 +197,8 @@ public class SantaAgent extends Agent {
                 return;
             }
 
+            // En conv-santa-delivery se espera FIPA REQUEST en formato Para Santa; si no cumple,
+            // se responde NOT_UNDERSTOOD vía createReply() para preservar la traza ACL.
             if (msg.getPerformative() != ACLMessage.REQUEST || !RescueProtocol.isToSanta(msg.getContent())) {
                 ACLMessage reply = msg.createReply(ACLMessage.NOT_UNDERSTOOD);
                 reply.setContent(RescueProtocol.wrapFromSanta("Invalid delivery message."));
@@ -195,6 +215,7 @@ public class SantaAgent extends Agent {
                 context.notifyRunUpdated(activeRunId, deliverCtrl);
 
                 if (deliverCtrl.isSucceeded()) {
+                    // FIPA INFORM vía createReply(): confirma que la entrega es verdadera (SUCCEEDED).
                     ACLMessage cheer = msg.createReply(ACLMessage.INFORM);
                     // Regla explícita de Pr3.pdf: "HoHoHo!" SIN expresiones de inicio ni fin
                     cheer.setContent(RescueProtocol.SANTA_FINAL_CHEER);
@@ -202,6 +223,7 @@ public class SantaAgent extends Agent {
                     myAgent.send(cheer);
                     updateState("COMPLETADO", "HoHoHo! Entrega verificada (" + deliverCtrl.getReasonCode() + ")");
                 } else {
+                    // FIPA FAILURE vía createReply(): comunica que se intentó verificar la entrega pero fracasó.
                     ACLMessage fail = msg.createReply(ACLMessage.FAILURE);
                     fail.setContent(RescueProtocol.wrapFromSanta(
                             "Delivery failed reason=" + deliverCtrl.getReasonCode() + "."));
@@ -212,6 +234,7 @@ public class SantaAgent extends Agent {
                             "Fallo al verificar entrega: " + deliverCtrl.getReasonCode(), deliverCtrl);
                 }
             } catch (DbaException e) {
+                // FIPA FAILURE vía createReply(): notifica fallo técnico en grid.rescue.deliver al Buscador.
                 ACLMessage fail = msg.createReply(ACLMessage.FAILURE);
                 fail.setContent(RescueProtocol.wrapFromSanta("Delivery error=" + e.getErrorCode() + "."));
                 AclLogger.logSend(getLocalName(), fail);

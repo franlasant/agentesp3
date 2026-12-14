@@ -80,6 +80,8 @@ public class BuscadorAgent extends Agent {
      * Solicita una traducción al Elfo Traductor mediante FIPA Request y espera la respuesta bloqueante.
      */
     private String translateWithElf(String content) {
+        // Buscador -> Elfo (FIPA_REQUEST, conv-elf-translation): reply-with único ("elf-req-N")
+        // para correlacionar exactamente esta petición y evitar mezclarla con otras conversaciones.
         String replyTag = "elf-req-" + (++elfSeq);
         ACLMessage req = new ACLMessage(ACLMessage.REQUEST);
         req.addReceiver(new AID(context.getElfoName(), AID.ISLOCALNAME));
@@ -91,6 +93,8 @@ public class BuscadorAgent extends Agent {
         AclLogger.logSend(getLocalName(), req);
         send(req);
 
+        // Filtra por ConversationId + in-reply-to (Pr3.tutorialComunicacion.pdf §1): sincroniza
+        // el retorno exacto del Elfo (INFORM con la traducción o NOT_UNDERSTOOD si falló el formato).
         MessageTemplate tpl = MessageTemplate.and(
                 MessageTemplate.MatchConversationId(RescueProtocol.CONV_ELF_TRANSLATION),
                 MessageTemplate.MatchInReplyTo(replyTag)
@@ -107,6 +111,7 @@ public class BuscadorAgent extends Agent {
         return resp.getContent();
     }
 
+    // FIPA CANCEL: comunica a otro agente que la acción/servicio queda cancelado para cierre o aborto limpio.
     private void notifyCancel(String targetAgentName, String conversationId, String reason) {
         ACLMessage cancel = new ACLMessage(ACLMessage.CANCEL);
         cancel.addReceiver(new AID(targetAgentName, AID.ISLOCALNAME));
@@ -140,6 +145,7 @@ public class BuscadorAgent extends Agent {
         private RunControl lastMoveControl;
         private boolean forceFullSensorSync = true;
 
+        // Plantillas por ConversationId: garantizan no mezclar respuestas de Santa y Rudolph.
         private final MessageTemplate santaMissionTpl =
                 MessageTemplate.MatchConversationId(RescueProtocol.CONV_SANTA_MISSION);
         private final MessageTemplate santaDeliveryTpl =
@@ -164,6 +170,7 @@ public class BuscadorAgent extends Agent {
         }
 
         private void awaitSantaCfpAndPropose() {
+            // Paso 0 (FIPA_CONTRACT_NET, conv-santa-mission): espera bloqueante del CFP de Santa.
             ACLMessage cfp = myAgent.blockingReceive(santaMissionTpl);
             if (cfp == null) {
                 return;
@@ -177,6 +184,7 @@ public class BuscadorAgent extends Agent {
             }
 
             try {
+                // Regla de Pr3.pdf §3: antes de interpretar a Santa y antes de escribirle, traduce vía Elfo.
                 updateState("TRADUCIENDO_CFP", "Pidiendo al Elfo traducción del mensaje de Santa");
                 String cfpGenZ = translateWithElf(cfp.getContent());
                 System.out.println("[Buscador] Mensaje de Santa entendido: " + cfpGenZ);
@@ -184,6 +192,8 @@ public class BuscadorAgent extends Agent {
                 String volunteerGenZ = RescueProtocol.wrapGenZ("I volunteer.");
                 String volunteerFinnish = translateWithElf(volunteerGenZ);
 
+                // FIPA PROPOSE vía cfp.createReply(): presenta propuesta manteniendo conversation-id,
+                // protocol (FIPA_CONTRACT_NET) e in-reply-to en finlandés Para Santa.
                 ACLMessage propose = cfp.createReply(ACLMessage.PROPOSE);
                 propose.setContent(volunteerFinnish);
                 AclLogger.logSend(getLocalName(), propose);
@@ -197,6 +207,7 @@ public class BuscadorAgent extends Agent {
         }
 
         private void awaitSantaValidationResult() {
+            // Paso 1 (conv-santa-mission): espera ACCEPT_PROPOSAL (con runId) o REJECT_PROPOSAL tras validar en DBA Lab.
             ACLMessage msg = myAgent.blockingReceive(santaMissionTpl);
             if (msg == null) {
                 return;
@@ -204,9 +215,11 @@ public class BuscadorAgent extends Agent {
             AclLogger.logReceive(getLocalName(), msg);
 
             try {
+                // El Elfo conserva íntegro "runId=<id>" al pasar de finlandés De Santa a Gen Z (Pr3.pdf §3).
                 String translated = translateWithElf(msg.getContent());
                 System.out.println("[Buscador] Respuesta de Santa traducida: " + translated);
 
+                // Solo si recibe FIPA ACCEPT_PROPOSAL pasa a step = 2 (nadie actúa antes de validar, Pr3.pdf §4).
                 if (msg.getPerformative() == ACLMessage.ACCEPT_PROPOSAL) {
                     this.runId = RescueProtocol.extractRunId(translated);
                     if (this.runId <= 0) {
@@ -216,6 +229,7 @@ public class BuscadorAgent extends Agent {
                     updateState("ACEPTADO", "Misión aceptada (runId=" + runId + "). Contactando con Rudolph.");
                     this.step = 2;
                 } else {
+                    // Ante REJECT_PROPOSAL (o fallo de protocolo), cierra con CANCEL a Rudolph y Elfo.
                     updateState("RECHAZADO", "Santa rechazó la propuesta: " + translated);
                     shutdownSupportAgents(false, runId, "Candidato rechazado por Santa");
                     finished = true;
@@ -227,6 +241,8 @@ public class BuscadorAgent extends Agent {
         }
 
         private void requestFirstObjectiveFromRudolph() {
+            // Paso 2 (Buscador -> Rudolph, FIPA_REQUEST, conv-rudolph-rescue):
+            // FIPA REQUEST directo en JSON sin fórmulas ni Elfo (excepción Pr3.pdf §3) entregando el runId.
             ACLMessage req = new ACLMessage(ACLMessage.REQUEST);
             req.addReceiver(new AID(context.getRudolphName(), AID.ISLOCALNAME));
             req.setProtocol(RescueProtocol.PROTO_REQUEST);
@@ -386,6 +402,8 @@ public class BuscadorAgent extends Agent {
         }
 
         private void confirmReindeerAndGetNextObjective() {
+            // Paso 4 (Buscador -> Rudolph, FIPA_REQUEST, conv-rudolph-rescue):
+            // solicita confirmar el reno recién rescatado y recibir el siguiente objetivo JSON sin Elfo.
             GridPosition pos = gridState.getCurrentPosition();
             ACLMessage req = new ACLMessage(ACLMessage.REQUEST);
             req.addReceiver(new AID(context.getRudolphName(), AID.ISLOCALNAME));
@@ -409,6 +427,8 @@ public class BuscadorAgent extends Agent {
 
         private void declareDeliveryToSanta() {
             try {
+                // Paso 5 (Buscador -> Santa, FIPA_REQUEST, conv-santa-delivery):
+                // traduce el aviso Gen Z a Para Santa vía Elfo y envía FIPA REQUEST para que Santa verifique.
                 updateState("TRADUCIENDO_ENTREGA", "Traduciendo aviso de llegada a la cabaña vía Elfo");
                 String arrivedGenZ = RescueProtocol.wrapGenZ("Arrived at cabin with all reindeer.");
                 String arrivedFinnish = translateWithElf(arrivedGenZ);
@@ -424,6 +444,7 @@ public class BuscadorAgent extends Agent {
                 AclLogger.logSend(getLocalName(), req);
                 myAgent.send(req);
 
+                // Espera bloqueante en conv-santa-delivery: Santa responderá INFORM ("HoHoHo!") o FAILURE.
                 ACLMessage reply = myAgent.blockingReceive(santaDeliveryTpl);
                 if (reply == null) {
                     abortMission(false, "Interrupción esperando confirmación de entrega de Santa.");
@@ -431,6 +452,7 @@ public class BuscadorAgent extends Agent {
                 }
                 AclLogger.logReceive(getLocalName(), reply);
 
+                // FIPA INFORM final con "HoHoHo!": se reconoce directo sin Elfo y cierra con CANCEL.
                 if (reply.getPerformative() == ACLMessage.INFORM
                         && RescueProtocol.SANTA_FINAL_CHEER.equals(reply.getContent())) {
                     // Regla explícita de Pr3.pdf: "HoHoHo!" se entiende directamente SIN llamar al Elfo
@@ -447,6 +469,7 @@ public class BuscadorAgent extends Agent {
                             "HoHoHo! Misión completada en " + totalSteps + " pasos (" + rescuedPositions.size() + " renos rescatados).",
                             finalCtrl);
                 } else {
+                    // Si llegó FAILURE o NOT_UNDERSTOOD en finlandés De Santa, se traduce antes de informar el fallo.
                     String detail = reply.getContent();
                     if (RescueProtocol.isFromSanta(detail)) {
                         detail = translateWithElf(detail);
@@ -465,7 +488,8 @@ public class BuscadorAgent extends Agent {
         }
 
         private RescueObjective receiveRudolphObjectiveResponse() {
-            // 1. Esperar AGREE (o FAILURE directo)
+            // Flujo FIPA_REQUEST con Rudolph (conv-rudolph-rescue):
+            // 1. Espera AGREE (compromiso previo antes de consultar DBA Lab) o FAILURE/NOT_UNDERSTOOD directo.
             ACLMessage first = myAgent.blockingReceive(rudolphTpl);
             if (first == null) {
                 abortMission(true, "Interrupción esperando respuesta de Rudolph.");
@@ -475,6 +499,7 @@ public class BuscadorAgent extends Agent {
 
             ACLMessage resultMsg = first;
             if (first.getPerformative() == ACLMessage.AGREE) {
+                // 2. Tras AGREE, espera bloqueante el INFORM final con el JSON del siguiente objetivo.
                 resultMsg = myAgent.blockingReceive(rudolphTpl);
                 if (resultMsg == null) {
                     abortMission(true, "Interrupción esperando objetivo de Rudolph tras AGREE.");
@@ -483,6 +508,7 @@ public class BuscadorAgent extends Agent {
                 AclLogger.logReceive(getLocalName(), resultMsg);
             }
 
+            // Solo INFORM garantiza coordenadas válidas; FAILURE o NOT_UNDERSTOOD abortan la misión con CANCEL.
             if (resultMsg.getPerformative() != ACLMessage.INFORM) {
                 abortMission(true, "Rudolph no pudo proporcionar objetivo ("
                         + ACLMessage.getPerformative(resultMsg.getPerformative()) + "): " + resultMsg.getContent());

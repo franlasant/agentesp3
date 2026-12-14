@@ -3,7 +3,6 @@ package com.mycompany.agentesp3.agents;
 import com.mycompany.agentesp3.api.RescueBackend;
 import com.mycompany.agentesp3.model.RescueObjective;
 import com.mycompany.agentesp3.model.RunControl;
-import com.mycompany.agentesp3.model.grid.GridAction;
 import com.mycompany.agentesp3.model.grid.GridBumpers;
 import com.mycompany.agentesp3.model.grid.GridEnergy;
 import com.mycompany.agentesp3.model.grid.GridPosition;

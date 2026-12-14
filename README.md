@@ -4,6 +4,10 @@
 
 Sistema multiagente desarrollado en **Java 17 + Apache Maven + JADE 4.6.0** con interfaz gráfica **Swing** en tiempo real para resolver la misión de rescate de los 8 renos de Santa Claus y la entrega en la cabaña de Korvatunturi a través de la API oficial de **DBA Lab**.
 
+> 📘 **Documentación y justificación FIPA ACL:**
+> * [`docs/JUSTIFICACION_PROTOCOLO_FIPA.md`](docs/JUSTIFICACION_PROTOCOLO_FIPA.md) — Explicación paso a paso de por qué cada performativa, conversación y encadenamiento `createReply()` cumple con `Tema3-comunicacion.pdf` y `Pr3.tutorialComunicacion.pdf`.
+> * [`docs/MEMORIA_PRACTICA3_DBA.docx`](docs/MEMORIA_PRACTICA3_DBA.docx) — Memoria completa de la práctica con diagramas visuales en alta resolución ([`docs/img/`](docs/img/)).
+
 ---
 
 ## Arquitectura del Sistema
@@ -11,19 +15,19 @@ Sistema multiagente desarrollado en **Java 17 + Apache Maven + JADE 4.6.0** con 
 ### 1. Agentes JADE (`com.mycompany.agentesp3.agents`)
 | Agente | Rol en DBA Lab | Responsabilidad |
 | :--- | :---: | :--- |
-| **`SantaAgent`** | `SANTA` | Inicia la convocatoria (`CFP`), crea el `run` (`POST /api/v1/runs`), valida al voluntario (`grid.rescue.validate`), comunica el `runId` (`ACCEPT_PROPOSAL`/`REJECT_PROPOSAL`) y verifica la entrega final (`grid.rescue.deliver`) respondiendo exactamente `HoHoHo!`. |
-| **`BuscadorAgent`** | `PRINCIPAL` | Se postula como voluntario (`PROPOSE`), usa siempre al Elfo para hablar con Santa, transmite el `runId` a Rudolph, navega por los 8 renos y la cabaña conservando su `MentalMap` y declara la entrega. Entiende `HoHoHo!` directamente sin traductor. |
-| **`RudolphAgent`** | `RUDOLPH` | Recibe el `runId` del Buscador (sin traducción), activa el primer objetivo (`FIRST`), confirma cada recogida (`CONFIRM`) y entrega secuencialmente las coordenadas de los 8 renos y de la cabaña (`grid.rescue.objective`). |
-| **`ElfoTraductorAgent`** | *(solo JADE)* | Traduce bidireccionalmente entre Generación Z y finlandés conservando íntegro el cuerpo del mensaje. No accede a DBA Lab. |
+| **`SantaAgent`** | `SANTA` | Inicia `conv-santa-mission` (`FIPA_CONTRACT_NET`) creando el `CFP` raíz, crea el `run` (`POST /api/v1/runs`), valida al voluntario (`grid.rescue.validate`), responde con `ACCEPT_PROPOSAL` / `REJECT_PROPOSAL` y verifica la entrega (`grid.rescue.deliver`) tras el `INFORM` final del Buscador respondiendo exactamente `HoHoHo!`. |
+| **`BuscadorAgent`** | `PRINCIPAL` | Se postula con `PROPOSE`, usa siempre al Elfo para hablar con Santa (abriendo sesión con 1 único `REQUEST` y encadenando `QUERY-REF`), consulta los destinos a Rudolph (`QUERY-REF` → `INFORM-REF`), navega conservando su `MentalMap` y declara la entrega replicando al `ACCEPT_PROPOSAL` con `INFORM`. Entiende `HoHoHo!` sin traductor. |
+| **`RudolphAgent`** | `RUDOLPH` | Atiende `conv-rudolph-rescue` (`FIPA_QUERY`): recibe `QUERY-REF` (`START_MISSION` con `runId` y 8 `CONFIRM_REINDEER`), consulta DBA Lab (`FIRST` / `CONFIRM` / `objective`) y responde `INFORM-REF` en JSON hasta entregar la cabaña (`CABIN`), finalizando autónomamente sin esperar `CANCEL`. |
+| **`ElfoTraductorAgent`** | *(solo JADE)* | Acepta la apertura única del servicio (`REQUEST` → `AGREE`) y responde a consultas encadenadas (`QUERY-REF` → `INFORM-REF`) traduciendo entre Generación Z y finlandés conservando íntegro el cuerpo. No accede a DBA Lab. |
 
 ### 2. Reglas de Idioma FIPA ACL (`RescueProtocol`)
 * **Generación Z (Buscador):** `Bro <cuerpo> En Plan`
 * **Para Santa (Finlandés):** `Rakas Joulupukki <cuerpo> Kiitos`
 * **De Santa (Finlandés):** `Hyvää joulua <cuerpo> Nähdään pian`
 * **Despedida final de Santa:** `HoHoHo!` *(sin inicio ni fin, entendida directamente por el Buscador)*
-* **Comunicación con Rudolph:** directa en JSON estructurado, sin traducción.
+* **Comunicación con Rudolph:** directa en JSON estructurado (`application/json`), sin traducción.
 
-### 3. Diagrama de Secuencia FIPA ACL
+### 3. Diagrama de Secuencia FIPA ACL (3 conversaciones, `createReply()` y 0 `CANCEL` en éxito)
 ```mermaid
 sequenceDiagram
     participant S as SantaAgent (SANTA)
@@ -32,40 +36,48 @@ sequenceDiagram
     participant R as RudolphAgent (RUDOLPH)
     participant D as DBA Lab API
 
-    S->>B: CFP (Hyvää joulua Volunteer needed... Nähdään pian)
-    B->>E: REQUEST (traducir CFP)
-    E-->>B: INFORM (Bro Volunteer needed... En Plan)
-    B->>E: REQUEST (Bro I volunteer. En Plan)
-    E-->>B: INFORM (Rakas Joulupukki I volunteer. Kiitos)
-    B->>S: PROPOSE (Rakas Joulupukki I volunteer. Kiitos)
+    Note over S,B: 1) conv-santa-mission (FIPA_CONTRACT_NET)
+    S->>B: CFP [new ACLMessage] (Hyvää joulua Volunteer needed... Nähdään pian)
+
+    Note over B,E: 2) conv-elf-translation (1 REQUEST inicial + QUERY-REF encadenados)
+    B->>E: REQUEST [new ACLMessage] (Open translation session)
+    E-->>B: AGREE [createReply] (Translation service ready.)
+
+    B->>E: QUERY-REF [createReply] (traducir CFP)
+    E-->>B: INFORM-REF [createReply] (Bro Volunteer needed... En Plan)
+    B->>E: QUERY-REF [createReply] (Bro I volunteer. En Plan)
+    E-->>B: INFORM-REF [createReply] (Rakas Joulupukki I volunteer. Kiitos)
+
+    B->>S: PROPOSE [createReply] (Rakas Joulupukki I volunteer. Kiitos)
     S->>D: POST /runs + grid.rescue.validate
     D-->>S: ACTIVE (runId)
-    S->>B: ACCEPT_PROPOSAL (Hyvää joulua Accepted runId=X. Nähdään pian)
-    B->>E: REQUEST (traducir ACCEPT_PROPOSAL)
-    E-->>B: INFORM (Bro Accepted runId=X. En Plan)
+    S->>B: ACCEPT_PROPOSAL [createReply] (Hyvää joulua Accepted runId=X. Nähdään pian)
+    B->>E: QUERY-REF [createReply] (traducir ACCEPT_PROPOSAL)
+    E-->>B: INFORM-REF [createReply] (Bro Accepted runId=X. En Plan)
 
-    B->>R: REQUEST (START_MISSION, runId=X)
-    R-->>B: AGREE
+    Note over B,R: 3) conv-rudolph-rescue (FIPA_QUERY: QUERY-REF -> INFORM-REF)
+    B->>R: QUERY-REF [new ACLMessage] (START_MISSION, runId=X)
     R->>D: grid.rescue.next-objective(FIRST) + grid.rescue.objective
-    R-->>B: INFORM (REINDEER #1)
+    R-->>B: INFORM-REF [createReply] (REINDEER #1)
 
     loop Renos 1..8
         B->>D: grid.position / grid.bumpers / grid.energy + grid.move.*
-        B->>R: REQUEST (CONFIRM_REINDEER, objectiveId)
-        R-->>B: AGREE
+        B->>R: QUERY-REF [createReply] (CONFIRM_REINDEER, objectiveId)
         R->>D: grid.rescue.next-objective(CONFIRM) + grid.rescue.objective
-        R-->>B: INFORM (siguiente REINDEER o CABIN)
+        R-->>B: INFORM-REF [createReply] (siguiente REINDEER o CABIN)
     end
+    Note over R: Rudolph finaliza solo al entregar CABIN
 
     B->>D: Navegar hasta CABIN
-    B->>E: REQUEST (Bro Arrived at cabin with all reindeer. En Plan)
-    E-->>B: INFORM (Rakas Joulupukki Arrived at cabin... Kiitos)
-    B->>S: REQUEST (Rakas Joulupukki Arrived at cabin... Kiitos)
+    B->>E: QUERY-REF [createReply] (Bro Arrived at cabin with all reindeer. En Plan)
+    E-->>B: INFORM-REF [createReply] (Rakas Joulupukki Arrived at cabin... Kiitos)
+
+    Note over B,S: Entrega replicando directamente al ACCEPT_PROPOSAL (misma conv-santa-mission)
+    B->>S: INFORM [acceptProposal.createReply] (Rakas Joulupukki Arrived at cabin... Kiitos)
     S->>D: grid.rescue.deliver
     D-->>S: SUCCEEDED (RESCUE_DELIVERED)
-    S-->>B: INFORM (HoHoHo!)
-    B->>R: CANCEL (cierre limpio)
-    B->>E: CANCEL (cierre limpio)
+    S-->>B: INFORM [createReply] (HoHoHo!)
+    Note over S,E: Fin limpio sin CANCEL (CANCEL solo se usa ante rechazo o fallo)
 ```
 
 ### 4. Navegación Escalable (`MentalMap` + `PathPlanner`) y Optimización HTTP

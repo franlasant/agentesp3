@@ -8,8 +8,9 @@ import java.util.Iterator;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * Trazador centralizado de mensajes FIPA ACL: imprime en consola con formato claro
- * y notifica a los observadores (como la GUI Swing) en tiempo real.
+ * Trazador centralizado de mensajes FIPA ACL: imprime en consola la secuencia completa
+ * (incluyendo {@code protocol}, {@code reply-with} e {@code in-reply-to} para verificar
+ * el encadenamiento de conversaciones con {@code createReply()}) y notifica a la GUI Swing.
  */
 public final class AclLogger {
 
@@ -51,10 +52,13 @@ public final class AclLogger {
         String ts = LocalTime.now().format(TIME_FMT);
         String perf = ACLMessage.getPerformative(msg.getPerformative());
         String convId = msg.getConversationId() != null ? msg.getConversationId() : "-";
+        String proto = msg.getProtocol() != null ? msg.getProtocol() : "-";
+        String rw = msg.getReplyWith() != null ? msg.getReplyWith() : "-";
+        String irt = msg.getInReplyTo() != null ? msg.getInReplyTo() : "-";
         String content = msg.getContent() != null ? msg.getContent() : "";
 
-        System.out.printf("[ACL %s] [%s] %s -> %s | perf=%s | conv=%s | content=\"%s\"%n",
-                ts, direction, sender, receiver, perf, convId, content);
+        System.out.printf("[ACL %s] [%s] %s -> %s | perf=%s | proto=%s | conv=%s | rw=%s | irt=%s | content=\"%s\"%n",
+                ts, direction, sender, receiver, perf, proto, convId, rw, irt, content);
 
         // Solo notificamos a la GUI en SEND (para no duplicar cada mensaje en la tabla de flujo)
         if ("SEND".equals(direction)) {

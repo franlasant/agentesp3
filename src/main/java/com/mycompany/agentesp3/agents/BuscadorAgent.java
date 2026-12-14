@@ -23,17 +23,45 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * Agente JADE: Buscador (rol PRINCIPAL en DBA Lab).
+ * Agente JADE: Buscador (rol {@code PRINCIPAL} en DBA Lab).
  *
- * Responsabilidad (Pr3.pdf):
- * 1. Se ofrece como voluntario ante Santa utilizando siempre al Elfo Traductor para traducir
- *    su habla Generación Z ("Bro <cuerpo> En Plan") al finlandés ("Rakas Joulupukki <cuerpo> Kiitos")
- *    y las respuestas de Santa ("Hyvää joulua <cuerpo> Nähdään pian") a Generación Z.
- * 2. Si Santa lo acepta, recibe el runId y se lo transmite directamente a Rudolph (sin traducción).
- * 3. Navega a los 8 renos conservando su MentalMap entre destinos, avisa a Rudolph al llegar a cada
- *    reno, y tras recibir la posición de la cabaña navega hasta ella.
- * 4. Declara la entrega a Santa (traduciendo vía Elfo) y entiende directamente la despedida final
- *    "HoHoHo!" sin pedir traducción al Elfo.
+ * <p>Es el único agente que lee sensores ({@code grid.position}, {@code grid.bumpers}, {@code grid.energy})
+ * y ejecuta movimientos ({@code grid.move.*}) en el mapa, conservando su {@link MentalMap} entre los 9 destinos.
+ *
+ * <p><b>Flujo de mensajes FIPA ACL (3 conversaciones aisladas, encadenadas siempre con {@code createReply()}):</b>
+ * <ol>
+ *   <li><b>Santa ↔ Buscador ({@link RescueProtocol#CONV_SANTA_MISSION}, {@code FIPA_CONTRACT_NET}):</b>
+ *       <ul>
+ *         <li>Recibe {@code CFP} de Santa → lo traduce vía Elfo → responde {@code cfp.createReply(PROPOSE)}.</li>
+ *         <li>Recibe {@code ACCEPT_PROPOSAL} (con {@code runId}) o {@code REJECT_PROPOSAL}, guarda
+ *             este último mensaje en {@code lastSantaMsg} y lo traduce vía Elfo.</li>
+ *         <li>Al completar los 8 renos y llegar a la cabaña, <b>continúa la misma conversación</b>
+ *             replicando directamente al {@code ACCEPT_PROPOSAL} guardado:
+ *             {@code lastSantaMsg.createReply(ACLMessage.INFORM)} (Tema 3, diaps. 58 y 61).</li>
+ *         <li>Recibe {@code INFORM} con {@code "HoHoHo!"} (entendido sin Elfo) y finaliza limpiamente
+ *             <b>sin enviar ningún {@code CANCEL}</b>.</li>
+ *       </ul>
+ *   </li>
+ *   <li><b>Buscador ↔ Elfo ({@link RescueProtocol#CONV_ELF_TRANSLATION}):</b>
+ *       <ul>
+ *         <li>En la primera traducción abre la sesión con <b>un único {@code new ACLMessage(REQUEST)}</b>
+ *             y recibe {@code AGREE} (guardado en {@code lastElfMsg}).</li>
+ *         <li>Cada traducción posterior encadena la conversación mediante
+ *             {@code lastElfMsg.createReply(ACLMessage.QUERY_REF)} y recibe {@code INFORM_REF}.</li>
+ *       </ul>
+ *   </li>
+ *   <li><b>Buscador ↔ Rudolph ({@link RescueProtocol#CONV_RUDOLPH_RESCUE}, {@code FIPA_QUERY}):</b>
+ *       <ul>
+ *         <li>Primer destino: crea un único {@code new ACLMessage(QUERY_REF)} ({@code START_MISSION}, {@code runId})
+ *             en JSON directo (sin Elfo) y recibe {@code INFORM_REF} (guardado en {@code lastRudolphMsg}).</li>
+ *         <li>Renos 1..8: encadena {@code lastRudolphMsg.createReply(ACLMessage.QUERY_REF)} ({@code CONFIRM_REINDEER})
+ *             y recibe {@code INFORM_REF} con el siguiente reno o la cabaña ({@code CABIN}).</li>
+ *       </ul>
+ *   </li>
+ * </ol>
+ *
+ * <p><b>Política de {@code CANCEL}:</b> únicamente se envía {@code CANCEL} (replicado al último mensaje de cada
+ * conversación activa) si Santa rechaza al candidato o si ocurre un fallo/aborto irrecuperable en ruta.
  */
 public class BuscadorAgent extends Agent {
 
@@ -46,6 +74,13 @@ public class BuscadorAgent extends Agent {
 
     private int totalSteps = 0;
     private int elfSeq = 0;
+
+    // Últimos mensajes recibidos en cada una de las 3 conversaciones para encadenar
+    // siempre las respuestas siguientes mediante createReply() sin abrir conversaciones nuevas.
+    private ACLMessage lastSantaMsg;
+    private ACLMessage lastElfMsg;
+    private ACLMessage lastRudolphMsg;
+    private boolean rudolphCompleted = false;
 
     @Override
     protected void setup() {
@@ -76,25 +111,29 @@ public class BuscadorAgent extends Agent {
         }
     }
 
+    // =========================================================================
+    // SERVICIO DE TRADUCCIÓN CON EL ELFO (1 REQUEST inicial + QUERY_REF encadenado)
+    // =========================================================================
+
     /**
-     * Solicita una traducción al Elfo Traductor mediante FIPA Request y espera la respuesta bloqueante.
+     * Traduce un mensaje entre Generación Z y finlandés utilizando al Elfo Traductor.
+     *
+     * <p>La primera vez que se invoca abre la sesión enviando <b>un único {@code REQUEST}</b>
+     * y esperando {@code AGREE}. Todas las traducciones sucesivas reutilizan la conversación
+     * mediante {@code lastElfMsg.createReply(ACLMessage.QUERY_REF)} y reciben {@code INFORM_REF}.
      */
     private String translateWithElf(String content) {
-        // Buscador -> Elfo (FIPA_REQUEST, conv-elf-translation): reply-with único ("elf-req-N")
-        // para correlacionar exactamente esta petición y evitar mezclarla con otras conversaciones.
-        String replyTag = "elf-req-" + (++elfSeq);
-        ACLMessage req = new ACLMessage(ACLMessage.REQUEST);
-        req.addReceiver(new AID(context.getElfoName(), AID.ISLOCALNAME));
-        req.setProtocol(RescueProtocol.PROTO_REQUEST);
-        req.setConversationId(RescueProtocol.CONV_ELF_TRANSLATION);
-        req.setReplyWith(replyTag);
-        req.setContent(content);
+        ensureElfSessionOpened();
 
-        AclLogger.logSend(getLocalName(), req);
-        send(req);
+        String replyTag = "elf-q-" + (++elfSeq);
+        ACLMessage query = lastElfMsg.createReply(ACLMessage.QUERY_REF);
+        query.setProtocol(RescueProtocol.PROTO_QUERY);
+        query.setReplyWith(replyTag);
+        query.setContent(content);
 
-        // Filtra por ConversationId + in-reply-to (Pr3.tutorialComunicacion.pdf §1): sincroniza
-        // el retorno exacto del Elfo (INFORM con la traducción o NOT_UNDERSTOOD si falló el formato).
+        AclLogger.logSend(getLocalName(), query);
+        send(query);
+
         MessageTemplate tpl = MessageTemplate.and(
                 MessageTemplate.MatchConversationId(RescueProtocol.CONV_ELF_TRANSLATION),
                 MessageTemplate.MatchInReplyTo(replyTag)
@@ -105,32 +144,86 @@ public class BuscadorAgent extends Agent {
         }
         AclLogger.logReceive(getLocalName(), resp);
 
-        if (resp.getPerformative() != ACLMessage.INFORM) {
+        if (resp.getPerformative() != ACLMessage.INFORM_REF) {
             throw new IllegalStateException("El Elfo Traductor no pudo traducir el mensaje: " + resp.getContent());
         }
+        // Guardamos el último INFORM_REF del Elfo para encadenar la siguiente traducción con createReply()
+        lastElfMsg = resp;
         return resp.getContent();
     }
 
-    // FIPA CANCEL: comunica a otro agente que la acción/servicio queda cancelado para cierre o aborto limpio.
-    private void notifyCancel(String targetAgentName, String conversationId, String reason) {
-        ACLMessage cancel = new ACLMessage(ACLMessage.CANCEL);
-        cancel.addReceiver(new AID(targetAgentName, AID.ISLOCALNAME));
-        cancel.setConversationId(conversationId);
+    /**
+     * Envía el único {@code REQUEST} de apertura de sesión al Elfo si aún no se había abierto.
+     */
+    private void ensureElfSessionOpened() {
+        if (lastElfMsg != null) {
+            return;
+        }
+        String openTag = "elf-open-1";
+        ACLMessage openReq = new ACLMessage(ACLMessage.REQUEST);
+        openReq.addReceiver(new AID(context.getElfoName(), AID.ISLOCALNAME));
+        openReq.setProtocol(RescueProtocol.PROTO_REQUEST);
+        openReq.setConversationId(RescueProtocol.CONV_ELF_TRANSLATION);
+        openReq.setOntology(RescueProtocol.ONTOLOGY_RESCUE);
+        openReq.setLanguage(RescueProtocol.LANG_FINNISH_GENZ);
+        openReq.setReplyWith(openTag);
+        openReq.setContent("Open translation session");
+
+        AclLogger.logSend(getLocalName(), openReq);
+        send(openReq);
+
+        MessageTemplate tpl = MessageTemplate.and(
+                MessageTemplate.MatchConversationId(RescueProtocol.CONV_ELF_TRANSLATION),
+                MessageTemplate.MatchInReplyTo(openTag)
+        );
+        ACLMessage agreeResp = blockingReceive(tpl);
+        if (agreeResp == null) {
+            throw new IllegalStateException("Interrupción esperando AGREE inicial del Elfo Traductor.");
+        }
+        AclLogger.logReceive(getLocalName(), agreeResp);
+
+        if (agreeResp.getPerformative() != ACLMessage.AGREE) {
+            throw new IllegalStateException("El Elfo Traductor rechazó iniciar el servicio: " + agreeResp.getContent());
+        }
+        lastElfMsg = agreeResp;
+    }
+
+    // =========================================================================
+    // CANCELACIÓN EXCLUSIVA PARA FALLOS / RECHAZOS (NUNCA EN ÉXITO)
+    // =========================================================================
+
+    private void sendCancel(ACLMessage lastMsg, String targetAgentName, String conversationId, String reason) {
+        ACLMessage cancel;
+        if (lastMsg != null) {
+            cancel = lastMsg.createReply(ACLMessage.CANCEL);
+        } else {
+            cancel = new ACLMessage(ACLMessage.CANCEL);
+            cancel.addReceiver(new AID(targetAgentName, AID.ISLOCALNAME));
+            cancel.setConversationId(conversationId);
+            cancel.setOntology(RescueProtocol.ONTOLOGY_RESCUE);
+        }
         cancel.setContent(reason);
         AclLogger.logSend(getLocalName(), cancel);
         send(cancel);
     }
 
-    private void shutdownSupportAgents(boolean includeSanta, long currentRunId, String reason) {
-        notifyCancel(context.getRudolphName(), RescueProtocol.CONV_RUDOLPH_RESCUE, reason);
-        notifyCancel(context.getElfoName(), RescueProtocol.CONV_ELF_TRANSLATION, reason);
+    /**
+     * Notifica {@code CANCEL} a los agentes de soporte únicamente cuando la misión fracasa,
+     * es rechazada por Santa o debe abortarse en ruta (Tema 3, diap. 50).
+     */
+    private void cancelSupportAgentsOnFailure(boolean includeSanta, String reason) {
+        if (!rudolphCompleted) {
+            sendCancel(lastRudolphMsg, context.getRudolphName(), RescueProtocol.CONV_RUDOLPH_RESCUE, reason);
+        }
+        sendCancel(lastElfMsg, context.getElfoName(), RescueProtocol.CONV_ELF_TRANSLATION, reason);
         if (includeSanta) {
-            String santaConv = currentRunId > 0
-                    ? RescueProtocol.CONV_SANTA_DELIVERY
-                    : RescueProtocol.CONV_SANTA_MISSION;
-            notifyCancel(context.getSantaName(), santaConv, reason);
+            sendCancel(lastSantaMsg, context.getSantaName(), RescueProtocol.CONV_SANTA_MISSION, reason);
         }
     }
+
+    // =========================================================================
+    // MÁQUINA DE ESTADOS DE LA MISIÓN PRINCIPAL
+    // =========================================================================
 
     private final class BuscadorMissionBehaviour extends Behaviour {
 
@@ -145,11 +238,9 @@ public class BuscadorAgent extends Agent {
         private RunControl lastMoveControl;
         private boolean forceFullSensorSync = true;
 
-        // Plantillas por ConversationId: garantizan no mezclar respuestas de Santa y Rudolph.
+        // Plantillas por ConversationId: aíslan conv-santa-mission y conv-rudolph-rescue
         private final MessageTemplate santaMissionTpl =
                 MessageTemplate.MatchConversationId(RescueProtocol.CONV_SANTA_MISSION);
-        private final MessageTemplate santaDeliveryTpl =
-                MessageTemplate.MatchConversationId(RescueProtocol.CONV_SANTA_DELIVERY);
         private final MessageTemplate rudolphTpl =
                 MessageTemplate.MatchConversationId(RescueProtocol.CONV_RUDOLPH_RESCUE);
 
@@ -169,13 +260,17 @@ public class BuscadorAgent extends Agent {
             }
         }
 
+        /**
+         * PASO 0: Recibe el {@code CFP} de Santa, lo traduce vía Elfo, traduce su oferta Gen Z
+         * a finlandés Para Santa y responde con {@code cfp.createReply(PROPOSE)}.
+         */
         private void awaitSantaCfpAndPropose() {
-            // Paso 0 (FIPA_CONTRACT_NET, conv-santa-mission): espera bloqueante del CFP de Santa.
             ACLMessage cfp = myAgent.blockingReceive(santaMissionTpl);
             if (cfp == null) {
                 return;
             }
             AclLogger.logReceive(getLocalName(), cfp);
+            lastSantaMsg = cfp;
 
             if (cfp.getPerformative() != ACLMessage.CFP) {
                 abortMission(true, "Se esperaba CFP de Santa y llegó "
@@ -184,17 +279,16 @@ public class BuscadorAgent extends Agent {
             }
 
             try {
-                // Regla de Pr3.pdf §3: antes de interpretar a Santa y antes de escribirle, traduce vía Elfo.
-                updateState("TRADUCIENDO_CFP", "Pidiendo al Elfo traducción del mensaje de Santa");
+                // Regla Pr3.pdf §3: traducir el CFP de Santa y traducir el PROPOSE antes de enviárselo
+                updateState("TRADUCIENDO_CFP", "Pidiendo al Elfo traducción del CFP de Santa");
                 String cfpGenZ = translateWithElf(cfp.getContent());
                 System.out.println("[Buscador] Mensaje de Santa entendido: " + cfpGenZ);
 
                 String volunteerGenZ = RescueProtocol.wrapGenZ("I volunteer.");
                 String volunteerFinnish = translateWithElf(volunteerGenZ);
 
-                // FIPA PROPOSE vía cfp.createReply(): presenta propuesta manteniendo conversation-id,
-                // protocol (FIPA_CONTRACT_NET) e in-reply-to en finlandés Para Santa.
                 ACLMessage propose = cfp.createReply(ACLMessage.PROPOSE);
+                propose.setReplyWith("buscador-propose-1");
                 propose.setContent(volunteerFinnish);
                 AclLogger.logSend(getLocalName(), propose);
                 myAgent.send(propose);
@@ -206,32 +300,35 @@ public class BuscadorAgent extends Agent {
             }
         }
 
+        /**
+         * PASO 1: Espera el {@code ACCEPT_PROPOSAL} (o {@code REJECT_PROPOSAL}) de Santa en la misma
+         * conversación {@code conv-santa-mission}. Guarda ese mensaje en {@code lastSantaMsg} para
+         * poder replicar directamente a él cuando se declare la entrega en la cabaña.
+         */
         private void awaitSantaValidationResult() {
-            // Paso 1 (conv-santa-mission): espera ACCEPT_PROPOSAL (con runId) o REJECT_PROPOSAL tras validar en DBA Lab.
             ACLMessage msg = myAgent.blockingReceive(santaMissionTpl);
             if (msg == null) {
                 return;
             }
             AclLogger.logReceive(getLocalName(), msg);
+            lastSantaMsg = msg;
 
             try {
-                // El Elfo conserva íntegro "runId=<id>" al pasar de finlandés De Santa a Gen Z (Pr3.pdf §3).
                 String translated = translateWithElf(msg.getContent());
                 System.out.println("[Buscador] Respuesta de Santa traducida: " + translated);
 
-                // Solo si recibe FIPA ACCEPT_PROPOSAL pasa a step = 2 (nadie actúa antes de validar, Pr3.pdf §4).
                 if (msg.getPerformative() == ACLMessage.ACCEPT_PROPOSAL) {
                     this.runId = RescueProtocol.extractRunId(translated);
                     if (this.runId <= 0) {
                         abortMission(true, "No se pudo extraer un runId válido de: " + translated);
                         return;
                     }
-                    updateState("ACEPTADO", "Misión aceptada (runId=" + runId + "). Contactando con Rudolph.");
+                    updateState("ACEPTADO", "Misión aceptada (runId=" + runId + "). Consultando primer destino a Rudolph.");
                     this.step = 2;
                 } else {
-                    // Ante REJECT_PROPOSAL (o fallo de protocolo), cierra con CANCEL a Rudolph y Elfo.
+                    // Candidato rechazado por Santa (REJECT_PROPOSAL): cerrar agentes de soporte con CANCEL
                     updateState("RECHAZADO", "Santa rechazó la propuesta: " + translated);
-                    shutdownSupportAgents(false, runId, "Candidato rechazado por Santa");
+                    cancelSupportAgentsOnFailure(false, "Candidato rechazado por Santa");
                     finished = true;
                     myAgent.doDelete();
                 }
@@ -240,35 +337,41 @@ public class BuscadorAgent extends Agent {
             }
         }
 
+        /**
+         * PASO 2: Inicia la conversación {@code conv-rudolph-rescue} ({@code FIPA_QUERY}) creando
+         * el único {@code new ACLMessage(QUERY_REF)} con {@code START_MISSION} y {@code runId}.
+         */
         private void requestFirstObjectiveFromRudolph() {
-            // Paso 2 (Buscador -> Rudolph, FIPA_REQUEST, conv-rudolph-rescue):
-            // FIPA REQUEST directo en JSON sin fórmulas ni Elfo (excepción Pr3.pdf §3) entregando el runId.
-            ACLMessage req = new ACLMessage(ACLMessage.REQUEST);
-            req.addReceiver(new AID(context.getRudolphName(), AID.ISLOCALNAME));
-            req.setProtocol(RescueProtocol.PROTO_REQUEST);
-            req.setConversationId(RescueProtocol.CONV_RUDOLPH_RESCUE);
-            req.setReplyWith("rudolph-start-" + System.currentTimeMillis());
-            req.setContent(RescueProtocol.encodeStartRudolph(runId));
+            String replyTag = "rudolph-q-start";
+            ACLMessage query = new ACLMessage(ACLMessage.QUERY_REF);
+            query.addReceiver(new AID(context.getRudolphName(), AID.ISLOCALNAME));
+            query.setProtocol(RescueProtocol.PROTO_QUERY);
+            query.setConversationId(RescueProtocol.CONV_RUDOLPH_RESCUE);
+            query.setOntology(RescueProtocol.ONTOLOGY_RESCUE);
+            query.setLanguage(RescueProtocol.LANG_JSON);
+            query.setReplyWith(replyTag);
+            query.setContent(RescueProtocol.encodeStartRudolph(runId));
 
-            updateState("PIDIENDO_DESTINO", "Transmitiendo runId=" + runId + " a Rudolph");
-            AclLogger.logSend(getLocalName(), req);
-            myAgent.send(req);
+            updateState("PIDIENDO_DESTINO", "Consultando primer destino a Rudolph (runId=" + runId + ")");
+            AclLogger.logSend(getLocalName(), query);
+            myAgent.send(query);
 
-            RescueObjective obj = receiveRudolphObjectiveResponse();
+            RescueObjective obj = receiveRudolphObjectiveResponse(replyTag);
             if (obj == null) {
                 return;
             }
+            rudolphCompleted = obj.isCabin();
             setActiveObjective(obj);
             this.step = 3;
         }
 
+        /**
+         * PASO 3: Avanza un paso hacia el objetivo actual ({@code REINDEER} o {@code CABIN})
+         * optimizando lecturas HTTP y conservando el {@link MentalMap} acumulado.
+         */
         private void navigateOneStepTowardsObjective() {
             context.applyUiPacing();
             try {
-                // 1. Lectura mínima de sensores (4 POSTs -> 1-2 POSTs por paso):
-                //    - Sincronización completa solo al inicio o tras REJECTED/recuperación incierta.
-                //    - En celda nueva (con vecinos UNKNOWN): solo POST grid.bumpers (position y energy locales).
-                //    - En celda con los 4 vecinos ya conocidos: 0 POSTs de percepción (bumpers sintéticos).
                 if (forceFullSensorSync || localPos == null) {
                     this.gridState = backend.principalReadSensors(
                             runId, currentObjective.getPosition(), true, true, true, gridState);
@@ -310,7 +413,7 @@ public class BuscadorAgent extends Agent {
                         gridState.getBumpers(), localEnergy, totalSteps, planner,
                         new ArrayList<>(rescuedPositions));
 
-                // 2. ¿Hemos llegado al objetivo actual? Verificar posición oficial antes de CONFIRM / deliver
+                // Verificar llegada oficial en DBA Lab antes de confirmar a Rudolph o declarar a Santa
                 if (localPos.equals(currentObjective.getPosition())) {
                     boolean checkEnergy = localEnergy != null && localEnergy.isFinite();
                     this.gridState = backend.principalReadSensors(
@@ -344,13 +447,11 @@ public class BuscadorAgent extends Agent {
                     return;
                 }
 
-                // 3. Comprobar energía antes de moverse
                 if (localEnergy != null && !localEnergy.hasEnergy()) {
                     abortMission(true, "Energía agotada antes de alcanzar " + currentObjective);
                     return;
                 }
 
-                // 4. Seleccionar acción segura validada contra bumpers (reales o sintéticos del mapa)
                 GridAction nextAction = selectValidatedSafeAction();
                 if (nextAction == null) {
                     abortMission(true, "Sin camino seguro disponible hacia " + currentObjective);
@@ -401,65 +502,75 @@ public class BuscadorAgent extends Agent {
             }
         }
 
+        /**
+         * PASO 4: Encadena la conversación con Rudolph mediante {@code lastRudolphMsg.createReply(QUERY_REF)}
+         * para confirmar el reno recién alcanzado y consultar el siguiente objetivo.
+         */
         private void confirmReindeerAndGetNextObjective() {
-            // Paso 4 (Buscador -> Rudolph, FIPA_REQUEST, conv-rudolph-rescue):
-            // solicita confirmar el reno recién rescatado y recibir el siguiente objetivo JSON sin Elfo.
             GridPosition pos = gridState.getCurrentPosition();
-            ACLMessage req = new ACLMessage(ACLMessage.REQUEST);
-            req.addReceiver(new AID(context.getRudolphName(), AID.ISLOCALNAME));
-            req.setProtocol(RescueProtocol.PROTO_REQUEST);
-            req.setConversationId(RescueProtocol.CONV_RUDOLPH_RESCUE);
-            req.setReplyWith("rudolph-confirm-" + currentObjective.getId());
-            req.setContent(RescueProtocol.encodeConfirmReindeer(currentObjective.getId(), pos.getX(), pos.getY()));
+            String replyTag = "rudolph-q-confirm-" + currentObjective.getId();
 
-            updateState("CONFIRMANDO_RENO", "Informando a Rudolph llegada a " + currentObjective);
-            AclLogger.logSend(getLocalName(), req);
-            myAgent.send(req);
+            ACLMessage query = lastRudolphMsg.createReply(ACLMessage.QUERY_REF);
+            query.setReplyWith(replyTag);
+            query.setContent(RescueProtocol.encodeConfirmReindeer(currentObjective.getId(), pos.getX(), pos.getY()));
 
-            RescueObjective nextObj = receiveRudolphObjectiveResponse();
+            updateState("CONFIRMANDO_RENO", "Consultando siguiente destino a Rudolph tras " + currentObjective);
+            AclLogger.logSend(getLocalName(), query);
+            myAgent.send(query);
+
+            RescueObjective nextObj = receiveRudolphObjectiveResponse(replyTag);
             if (nextObj == null) {
                 return;
             }
+            rudolphCompleted = nextObj.isCabin();
             rescuedPositions.add(currentObjective.getPosition());
             setActiveObjective(nextObj);
             this.step = 3;
         }
 
+        /**
+         * PASO 5: Declara la entrega en la cabaña a Santa.
+         *
+         * <p><b>Clave de protocolo:</b> no se abre ninguna conversación nueva ni se usa {@code REQUEST};
+         * se continúa {@code conv-santa-mission} replicando directamente al {@code ACCEPT_PROPOSAL} guardado
+         * en {@code lastSantaMsg} con performativa {@code INFORM} (Tema 3, diaps. 58 y 61).
+         * Al recibir {@code "HoHoHo!"}, se comprende directamente sin Elfo y se cierra la misión
+         * <b>sin enviar {@code CANCEL}</b>.
+         */
         private void declareDeliveryToSanta() {
             try {
-                // Paso 5 (Buscador -> Santa, FIPA_REQUEST, conv-santa-delivery):
-                // traduce el aviso Gen Z a Para Santa vía Elfo y envía FIPA REQUEST para que Santa verifique.
                 updateState("TRADUCIENDO_ENTREGA", "Traduciendo aviso de llegada a la cabaña vía Elfo");
                 String arrivedGenZ = RescueProtocol.wrapGenZ("Arrived at cabin with all reindeer.");
                 String arrivedFinnish = translateWithElf(arrivedGenZ);
 
-                ACLMessage req = new ACLMessage(ACLMessage.REQUEST);
-                req.addReceiver(new AID(context.getSantaName(), AID.ISLOCALNAME));
-                req.setProtocol(RescueProtocol.PROTO_REQUEST);
-                req.setConversationId(RescueProtocol.CONV_SANTA_DELIVERY);
-                req.setReplyWith("santa-deliver-" + runId);
-                req.setContent(arrivedFinnish);
+                // Réplica directa al ACCEPT_PROPOSAL previo en conv-santa-mission
+                ACLMessage deliveryInform = lastSantaMsg.createReply(ACLMessage.INFORM);
+                deliveryInform.setReplyWith("buscador-deliver-" + runId);
+                deliveryInform.setContent(arrivedFinnish);
 
-                updateState("DECLARANDO_ENTREGA", "Enviando declaración de entrega a Santa");
-                AclLogger.logSend(getLocalName(), req);
-                myAgent.send(req);
+                updateState("DECLARANDO_ENTREGA", "Informando entrega en cabaña a Santa (réplica a ACCEPT_PROPOSAL)");
+                AclLogger.logSend(getLocalName(), deliveryInform);
+                myAgent.send(deliveryInform);
 
-                // Espera bloqueante en conv-santa-delivery: Santa responderá INFORM ("HoHoHo!") o FAILURE.
-                ACLMessage reply = myAgent.blockingReceive(santaDeliveryTpl);
+                // Esperar respuesta final en la misma conversación conv-santa-mission
+                MessageTemplate replyTpl = MessageTemplate.and(
+                        santaMissionTpl,
+                        MessageTemplate.MatchInReplyTo("buscador-deliver-" + runId)
+                );
+                ACLMessage reply = myAgent.blockingReceive(replyTpl);
                 if (reply == null) {
                     abortMission(false, "Interrupción esperando confirmación de entrega de Santa.");
                     return;
                 }
                 AclLogger.logReceive(getLocalName(), reply);
 
-                // FIPA INFORM final con "HoHoHo!": se reconoce directo sin Elfo y cierra con CANCEL.
                 if (reply.getPerformative() == ACLMessage.INFORM
                         && RescueProtocol.SANTA_FINAL_CHEER.equals(reply.getContent())) {
-                    // Regla explícita de Pr3.pdf: "HoHoHo!" se entiende directamente SIN llamar al Elfo
+                    // Excepción Pr3.pdf §3: "HoHoHo!" se entiende directamente sin llamar al Elfo.
+                    // Fin normal de la misión: NO se envía ningún CANCEL.
                     System.out.println("[Buscador] ¡Santa respondió '" + reply.getContent()
                             + "'! Misión de rescate completada (entendido directamente sin traducción).");
                     updateState("COMPLETADO", "HoHoHo! Misión completada en " + totalSteps + " pasos.");
-                    shutdownSupportAgents(false, runId, "Misión completada con éxito (HoHoHo!)");
                     RunControl finalCtrl = null;
                     try {
                         finalCtrl = backend.getRunStatus(runId);
@@ -469,13 +580,13 @@ public class BuscadorAgent extends Agent {
                             "HoHoHo! Misión completada en " + totalSteps + " pasos (" + rescuedPositions.size() + " renos rescatados).",
                             finalCtrl);
                 } else {
-                    // Si llegó FAILURE o NOT_UNDERSTOOD en finlandés De Santa, se traduce antes de informar el fallo.
+                    // Entrega fallida: traducir el motivo si viene en finlandés De Santa y cancelar soporte
                     String detail = reply.getContent();
                     if (RescueProtocol.isFromSanta(detail)) {
                         detail = translateWithElf(detail);
                     }
                     updateState("FALLO_ENTREGA", "Santa informó fallo: " + detail);
-                    shutdownSupportAgents(false, runId, "Fallo en entrega: " + detail);
+                    cancelSupportAgentsOnFailure(false, "Fallo en entrega: " + detail);
                     context.markMissionFinished(false, "Fallo en entrega: " + detail, lastMoveControl);
                 }
             } catch (Exception e) {
@@ -487,35 +598,27 @@ public class BuscadorAgent extends Agent {
             myAgent.doDelete();
         }
 
-        private RescueObjective receiveRudolphObjectiveResponse() {
-            // Flujo FIPA_REQUEST con Rudolph (conv-rudolph-rescue):
-            // 1. Espera AGREE (compromiso previo antes de consultar DBA Lab) o FAILURE/NOT_UNDERSTOOD directo.
-            ACLMessage first = myAgent.blockingReceive(rudolphTpl);
-            if (first == null) {
-                abortMission(true, "Interrupción esperando respuesta de Rudolph.");
+        private RescueObjective receiveRudolphObjectiveResponse(String expectedReplyTag) {
+            MessageTemplate tpl = MessageTemplate.and(
+                    rudolphTpl,
+                    MessageTemplate.MatchInReplyTo(expectedReplyTag)
+            );
+            ACLMessage resp = myAgent.blockingReceive(tpl);
+            if (resp == null) {
+                abortMission(true, "Interrupción esperando objetivo de Rudolph.");
                 return null;
             }
-            AclLogger.logReceive(getLocalName(), first);
+            AclLogger.logReceive(getLocalName(), resp);
 
-            ACLMessage resultMsg = first;
-            if (first.getPerformative() == ACLMessage.AGREE) {
-                // 2. Tras AGREE, espera bloqueante el INFORM final con el JSON del siguiente objetivo.
-                resultMsg = myAgent.blockingReceive(rudolphTpl);
-                if (resultMsg == null) {
-                    abortMission(true, "Interrupción esperando objetivo de Rudolph tras AGREE.");
-                    return null;
-                }
-                AclLogger.logReceive(getLocalName(), resultMsg);
-            }
-
-            // Solo INFORM garantiza coordenadas válidas; FAILURE o NOT_UNDERSTOOD abortan la misión con CANCEL.
-            if (resultMsg.getPerformative() != ACLMessage.INFORM) {
+            // FIPA_QUERY: Rudolph responde directamente con INFORM_REF (o FAILURE / NOT_UNDERSTOOD si hay error)
+            if (resp.getPerformative() != ACLMessage.INFORM_REF) {
                 abortMission(true, "Rudolph no pudo proporcionar objetivo ("
-                        + ACLMessage.getPerformative(resultMsg.getPerformative()) + "): " + resultMsg.getContent());
+                        + ACLMessage.getPerformative(resp.getPerformative()) + "): " + resp.getContent());
                 return null;
             }
 
-            RescueObjective obj = RescueProtocol.decodeObjective(resultMsg.getContent());
+            lastRudolphMsg = resp;
+            RescueObjective obj = RescueProtocol.decodeObjective(resp.getContent());
             if (obj.isNone()) {
                 abortMission(true, "Rudolph devolvió objetivo NONE inesperado.");
                 return null;
@@ -557,7 +660,7 @@ public class BuscadorAgent extends Agent {
         private void abortMission(boolean notifySanta, String reason) {
             System.err.println("[Buscador] Abortando misión: " + reason);
             updateState("ERROR", reason);
-            shutdownSupportAgents(notifySanta, runId, reason);
+            cancelSupportAgentsOnFailure(notifySanta, reason);
             context.markMissionFinished(false, reason, gridState != null ? gridState.getControl() : null);
             finished = true;
             myAgent.doDelete();

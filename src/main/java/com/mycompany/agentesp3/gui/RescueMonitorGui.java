@@ -371,13 +371,14 @@ public class RescueMonitorGui extends JFrame implements MissionContext.Observer,
                 Component c = super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, col);
                 String perf = value != null ? value.toString() : "";
                 c.setBackground(isSelected ? new Color(55, 85, 130) : BG_DARK);
-                if (perf.contains("ACCEPT") || perf.equals("INFORM")) {
+                if (perf.contains("ACCEPT") || perf.startsWith("INFORM")) {
                     c.setForeground(new Color(90, 235, 155));
                 } else if (perf.equals("CFP") || perf.equals("PROPOSE")) {
                     c.setForeground(new Color(255, 205, 80));
-                } else if (perf.equals("REQUEST") || perf.equals("AGREE")) {
+                } else if (perf.equals("REQUEST") || perf.equals("AGREE") || perf.startsWith("QUERY")) {
                     c.setForeground(new Color(105, 205, 255));
-                } else if (perf.contains("REJECT") || perf.equals("FAILURE") || perf.contains("NOT_UNDERSTOOD")) {
+                } else if (perf.contains("REJECT") || perf.equals("FAILURE")
+                        || perf.contains("UNDERSTOOD") || perf.equals("CANCEL")) {
                     c.setForeground(new Color(255, 105, 115));
                 } else {
                     c.setForeground(TEXT_MUTED);

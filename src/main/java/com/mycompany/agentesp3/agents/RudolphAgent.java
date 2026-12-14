@@ -13,14 +13,25 @@ import jade.lang.acl.MessageTemplate;
 import org.json.JSONObject;
 
 /**
- * Agente JADE: Rudolph.
+ * Agente JADE: Rudolph (rol {@code RUDOLPH} en DBA Lab).
  *
- * Responsabilidad (Pr3.pdf):
- * 1. Recibe del buscador el runId de la partida validada (comunicación directa, sin traducción).
- * 2. Activa el primer destino con 'grid.rescue.next-objective' (kind=FIRST) y lee 'grid.rescue.objective'.
- * 3. Envía al buscador las coordenadas de cada reno siguiendo el protocolo FIPA Request (REQUEST -> AGREE -> INFORM).
- * 4. Cuando el buscador avisa de cada llegada, confirma la recogida (kind=CONFIRM, objectiveId=id),
- *    lee el siguiente objetivo y se lo comunica al buscador hasta facilitar la posición de la cabaña (CABIN).
+ * <p><b>Flujo completo de conversación ({@link RescueProtocol#CONV_RUDOLPH_RESCUE}, protocolo {@code FIPA_QUERY}):</b>
+ * <ol>
+ *   <li><b>Paso 0 ({@code QUERY_REF START_MISSION} → {@code INFORM_REF} Reno #1):</b>
+ *       El Buscador envía un único mensaje raíz {@code QUERY_REF} en JSON con el {@code runId}
+ *       validado por Santa (sin fórmulas ni Elfo, excepción de Pr3.pdf §3).
+ *       Rudolph activa el primer destino ({@code grid.rescue.next-objective}, {@code kind=FIRST}),
+ *       lee sus coordenadas ({@code grid.rescue.objective}) y responde directamente con
+ *       {@code msg.createReply(ACLMessage.INFORM_REF)} (Tema 3, diaps. 39–42: consulta de valor sin {@code AGREE} previos).</li>
+ *   <li><b>Paso 1 ({@code QUERY_REF CONFIRM_REINDEER} → {@code INFORM_REF} siguiente objetivo):</b>
+ *       Para cada uno de los 8 renos alcanzados, el Buscador encadena la conversación mediante
+ *       {@code createReply(ACLMessage.QUERY_REF)} con {@code CONFIRM_REINDEER}. Rudolph confirma la recogida
+ *       ({@code kind=CONFIRM}), consulta el siguiente objetivo y responde vía {@code createReply(ACLMessage.INFORM_REF)}.</li>
+ *   <li><b>Finalización autónoma al entregar la cabaña ({@code CABIN}):</b>
+ *       Cuando confirma el octavo reno y envía el {@code INFORM_REF} con las coordenadas de la cabaña,
+ *       la responsabilidad de Rudolph ha concluido por completo y finaliza autónomamente ({@code doDelete()})
+ *       <b>sin esperar ningún {@code CANCEL}</b>. {@code CANCEL} solo se recibe si la misión aborta antes.</li>
+ * </ol>
  */
 public class RudolphAgent extends Agent {
 
@@ -36,8 +47,8 @@ public class RudolphAgent extends Agent {
             return;
         }
         this.backend = context.getBackend();
-        System.out.println("[Rudolph] Agente iniciado: " + getLocalName() + " (esperando runId del buscador).");
-        updateState("ESPERANDO", "Esperando START_MISSION con runId del buscador");
+        System.out.println("[Rudolph] Agente iniciado: " + getLocalName() + " (esperando QUERY_REF START_MISSION).");
+        updateState("ESPERANDO", "Esperando QUERY_REF con runId del buscador");
         addBehaviour(new RudolphCoordinationBehaviour());
     }
 
@@ -52,6 +63,10 @@ public class RudolphAgent extends Agent {
         }
     }
 
+    /**
+     * Máquina de estados ({@code step 0 -> step 1}) que atiende las consultas {@code FIPA_QUERY}
+     * del Buscador en {@code conv-rudolph-rescue} hasta entregar la posición de la cabaña.
+     */
     private final class RudolphCoordinationBehaviour extends Behaviour {
 
         private int step = 0;
@@ -59,17 +74,15 @@ public class RudolphAgent extends Agent {
         private long runId = -1L;
         private int confirmedReindeer = 0;
 
-        // Aísla la conversación conv-rudolph-rescue (FIPA_REQUEST) Buscador <-> Rudolph;
-        // excepción de Pr3.pdf §3: intercambio directo en JSON, sin fórmulas ni Elfo.
+        // Aísla la conversación conv-rudolph-rescue (FIPA_QUERY) Buscador <-> Rudolph
         private final MessageTemplate template =
                 MessageTemplate.MatchConversationId(RescueProtocol.CONV_RUDOLPH_RESCUE);
 
         @Override
         public void action() {
             switch (this.step) {
-                case 0 -> handleStartMission();
-                case 1 -> handleConfirmAndNext();
-                case 2 -> handleAwaitShutdown();
+                case 0 -> handleStartMissionQuery();
+                case 1 -> handleConfirmAndNextQuery();
                 default -> {
                     finished = true;
                     myAgent.doDelete();
@@ -77,15 +90,18 @@ public class RudolphAgent extends Agent {
             }
         }
 
-        private void handleStartMission() {
-            // Paso 0 (conv-rudolph-rescue): recepción bloqueante esperando START_MISSION con runId validado por Santa.
+        /**
+         * PASO 0: Recibe {@code QUERY_REF START_MISSION(runId)}, activa el primer objetivo en DBA Lab
+         * y responde con {@code INFORM_REF} que contiene el JSON del primer reno.
+         */
+        private void handleStartMissionQuery() {
             ACLMessage msg = myAgent.blockingReceive(template);
             if (msg == null) {
                 return;
             }
             AclLogger.logReceive(getLocalName(), msg);
 
-            // FIPA CANCEL: aborto previo antes de iniciar la búsqueda de objetivos.
+            // CANCEL solo ocurre si Santa rechazó al candidato o hubo aborto previo: cerrar sin responder
             if (msg.getPerformative() == ACLMessage.CANCEL) {
                 updateState("CANCELADO", "Misión cancelada antes de empezar");
                 finished = true;
@@ -93,9 +109,16 @@ public class RudolphAgent extends Agent {
                 return;
             }
 
-            // Protocolo FIPA_REQUEST: el Buscador debe solicitar la acción mediante REQUEST.
-            if (msg.getPerformative() != ACLMessage.REQUEST) {
-                sendNotUnderstood(msg, "Se esperaba REQUEST START_MISSION");
+            if (msg.getPerformative() == ACLMessage.NOT_UNDERSTOOD) {
+                updateState("ERROR", "Recibido NOT_UNDERSTOOD: " + msg.getContent());
+                finished = true;
+                myAgent.doDelete();
+                return;
+            }
+
+            // Protocolo FIPA_QUERY (Tema 3, diaps. 39-42): se espera QUERY_REF con acción START_MISSION
+            if (msg.getPerformative() != ACLMessage.QUERY_REF) {
+                sendNotUnderstood(msg, "Se esperaba QUERY_REF START_MISSION");
                 return;
             }
 
@@ -106,13 +129,6 @@ public class RudolphAgent extends Agent {
                     return;
                 }
                 this.runId = payload.getLong("runId");
-
-                // FIPA AGREE vía createReply(): compromiso formal antes de consultar DBA Lab
-                // (mantiene conversation-id, protocol e in-reply-to del REQUEST original).
-                ACLMessage agree = msg.createReply(ACLMessage.AGREE);
-                agree.setContent("Activando primer destino en DBA Lab (runId=" + runId + ")");
-                AclLogger.logSend(getLocalName(), agree);
-                myAgent.send(agree);
 
                 updateState("ACTIVANDO_OBJETIVO", "grid.rescue.next-objective (FIRST)");
                 RunControl ctrl = backend.rudolphActivateFirst(runId);
@@ -127,15 +143,21 @@ public class RudolphAgent extends Agent {
                 RescueObjective firstObj = backend.rudolphReadObjective(runId);
                 context.notifyObjectiveUpdated(firstObj, confirmedReindeer);
 
-                // FIPA INFORM vía createReply(): entrega al Buscador las coordenadas JSON del primer reno
-                // tras completar el compromiso previo (AGREE -> INFORM en FIPA_REQUEST).
-                ACLMessage inform = msg.createReply(ACLMessage.INFORM);
-                inform.setContent(RescueProtocol.encodeObjective(firstObj));
-                AclLogger.logSend(getLocalName(), inform);
-                myAgent.send(inform);
+                // Réplica directa INFORM_REF vía createReply() (sin AGREE intermedio innecesario)
+                ACLMessage informRef = msg.createReply(ACLMessage.INFORM_REF);
+                informRef.setReplyWith(firstObj.isCabin() ? "rudolph-cabin" : "rudolph-obj-" + firstObj.getId());
+                informRef.setContent(RescueProtocol.encodeObjective(firstObj));
+                AclLogger.logSend(getLocalName(), informRef);
+                myAgent.send(informRef);
 
-                updateState("GUIANDO", "Destino enviado: " + firstObj);
-                this.step = firstObj.isCabin() ? 2 : 1;
+                if (firstObj.isCabin()) {
+                    updateState("FINALIZADO", "Cabaña entregada directamente en " + firstObj.getPosition());
+                    finished = true;
+                    myAgent.doDelete();
+                } else {
+                    updateState("GUIANDO", "Destino enviado: " + firstObj);
+                    this.step = 1;
+                }
             } catch (Exception e) {
                 sendFailure(msg, "Error al iniciar objetivos en Rudolph: " + e.getMessage());
                 updateState("ERROR", e.getMessage());
@@ -144,15 +166,18 @@ public class RudolphAgent extends Agent {
             }
         }
 
-        private void handleConfirmAndNext() {
-            // Paso 1 (bucle de los 8 renos en conv-rudolph-rescue): espera REQUEST CONFIRM_REINDEER o CANCEL.
+        /**
+         * PASO 1 (bucle de los 8 renos): Recibe {@code QUERY_REF CONFIRM_REINDEER}, confirma en DBA Lab,
+         * lee el siguiente destino y lo devuelve con {@code INFORM_REF}. Al entregar {@code CABIN}, finaliza solo.
+         */
+        private void handleConfirmAndNextQuery() {
             ACLMessage msg = myAgent.blockingReceive(template);
             if (msg == null) {
                 return;
             }
             AclLogger.logReceive(getLocalName(), msg);
 
-            // FIPA CANCEL: aborto coordinado si el Buscador se queda sin energía o falla en ruta.
+            // CANCEL solo llega si el Buscador se queda sin energía o falla en ruta: cerrar en silencio
             if (msg.getPerformative() == ACLMessage.CANCEL) {
                 updateState("CANCELADO", "Misión abortada durante el rescate");
                 finished = true;
@@ -160,8 +185,15 @@ public class RudolphAgent extends Agent {
                 return;
             }
 
-            if (msg.getPerformative() != ACLMessage.REQUEST) {
-                sendNotUnderstood(msg, "Se esperaba REQUEST CONFIRM_REINDEER");
+            if (msg.getPerformative() == ACLMessage.NOT_UNDERSTOOD) {
+                updateState("ERROR", "Recibido NOT_UNDERSTOOD: " + msg.getContent());
+                finished = true;
+                myAgent.doDelete();
+                return;
+            }
+
+            if (msg.getPerformative() != ACLMessage.QUERY_REF) {
+                sendNotUnderstood(msg, "Se esperaba QUERY_REF CONFIRM_REINDEER");
                 return;
             }
 
@@ -172,12 +204,6 @@ public class RudolphAgent extends Agent {
                     return;
                 }
                 int objectiveId = payload.getInt("objectiveId");
-
-                // FIPA AGREE vía createReply(): acepta confirmar la recogida en DBA Lab manteniendo el hilo.
-                ACLMessage agree = msg.createReply(ACLMessage.AGREE);
-                agree.setContent("Confirmando recogida de reno #" + objectiveId);
-                AclLogger.logSend(getLocalName(), agree);
-                myAgent.send(agree);
 
                 updateState("CONFIRMANDO", "grid.rescue.next-objective (CONFIRM id=" + objectiveId + ")");
                 RunControl ctrl = backend.rudolphConfirmAndAdvance(runId, objectiveId);
@@ -193,16 +219,19 @@ public class RudolphAgent extends Agent {
                 RescueObjective nextObj = backend.rudolphReadObjective(runId);
                 context.notifyObjectiveUpdated(nextObj, confirmedReindeer);
 
-                // FIPA INFORM vía createReply(): comunica el siguiente reno (1..8) o la cabaña (CABIN)
-                // cuando se confirma el octavo reno (Pr3.pdf §2).
-                ACLMessage inform = msg.createReply(ACLMessage.INFORM);
-                inform.setContent(RescueProtocol.encodeObjective(nextObj));
-                AclLogger.logSend(getLocalName(), inform);
-                myAgent.send(inform);
+                // Réplica INFORM_REF encadenada con el siguiente reno o con la cabaña final (CABIN)
+                ACLMessage informRef = msg.createReply(ACLMessage.INFORM_REF);
+                informRef.setReplyWith(nextObj.isCabin() ? "rudolph-cabin" : "rudolph-obj-" + nextObj.getId());
+                informRef.setContent(RescueProtocol.encodeObjective(nextObj));
+                AclLogger.logSend(getLocalName(), informRef);
+                myAgent.send(informRef);
 
                 if (nextObj.isCabin()) {
-                    updateState("CABANA_ENVIADA", "8/8 renos confirmados. Cabaña en " + nextObj.getPosition());
-                    this.step = 2;
+                    // Al entregar la cabaña, Rudolph completa su trabajo y cierra limpiamente sin esperar CANCEL
+                    updateState("FINALIZADO",
+                            "8/8 renos confirmados y cabaña entregada en " + nextObj.getPosition());
+                    finished = true;
+                    myAgent.doDelete();
                 } else {
                     updateState("GUIANDO", "Renos: " + confirmedReindeer + " | Siguiente: " + nextObj);
                 }
@@ -219,26 +248,6 @@ public class RudolphAgent extends Agent {
             }
         }
 
-        private void handleAwaitShutdown() {
-            // Paso 2 (tras entregar CABIN): espera bloqueante del CANCEL final (tras "HoHoHo!" o aborto),
-            // evitando peticiones fuera de secuencia en DBA Lab.
-            ACLMessage msg = myAgent.blockingReceive(template);
-            if (msg == null) {
-                return;
-            }
-            AclLogger.logReceive(getLocalName(), msg);
-            String content = msg.getContent() != null ? msg.getContent() : "";
-            boolean aborted = msg.getPerformative() == ACLMessage.CANCEL && !content.contains("HoHoHo!");
-            if (aborted) {
-                updateState("CANCELADO", "Misión abortada tras activar cabaña: " + content);
-            } else {
-                updateState("FINALIZADO", "Todos los destinos entregados (" + confirmedReindeer + " renos + cabaña)");
-            }
-            finished = true;
-            myAgent.doDelete();
-        }
-
-        // FIPA NOT_UNDERSTOOD vía createReply(): la performativa o la acción JSON no se comprende.
         private void sendNotUnderstood(ACLMessage request, String detail) {
             ACLMessage reply = request.createReply(ACLMessage.NOT_UNDERSTOOD);
             reply.setContent(detail);
@@ -246,7 +255,6 @@ public class RudolphAgent extends Agent {
             myAgent.send(reply);
         }
 
-        // FIPA FAILURE vía createReply(): Rudolph intentó ejecutar la petición en DBA Lab pero fracasó.
         private void sendFailure(ACLMessage request, String detail) {
             ACLMessage reply = request.createReply(ACLMessage.FAILURE);
             reply.setContent(detail);

@@ -12,27 +12,7 @@ import jade.lang.acl.ACLMessage;
 import jade.lang.acl.MessageTemplate;
 import org.json.JSONObject;
 
-/**
- * Agente JADE: Rudolph (rol {@code RUDOLPH} en DBA Lab).
- *
- * <p><b>Flujo completo de conversación ({@link RescueProtocol#CONV_RUDOLPH_RESCUE}, protocolo {@code FIPA_QUERY}):</b>
- * <ol>
- *   <li><b>Paso 0 ({@code QUERY_REF START_MISSION} → {@code INFORM_REF} Reno #1):</b>
- *       El Buscador envía un único mensaje raíz {@code QUERY_REF} en JSON con el {@code runId}
- *       validado por Santa (sin fórmulas ni Elfo, excepción de Pr3.pdf §3).
- *       Rudolph activa el primer destino ({@code grid.rescue.next-objective}, {@code kind=FIRST}),
- *       lee sus coordenadas ({@code grid.rescue.objective}) y responde directamente con
- *       {@code msg.createReply(ACLMessage.INFORM_REF)} (Tema 3, diaps. 39–42: consulta de valor sin {@code AGREE} previos).</li>
- *   <li><b>Paso 1 ({@code QUERY_REF CONFIRM_REINDEER} → {@code INFORM_REF} siguiente objetivo):</b>
- *       Para cada uno de los 8 renos alcanzados, el Buscador encadena la conversación mediante
- *       {@code createReply(ACLMessage.QUERY_REF)} con {@code CONFIRM_REINDEER}. Rudolph confirma la recogida
- *       ({@code kind=CONFIRM}), consulta el siguiente objetivo y responde vía {@code createReply(ACLMessage.INFORM_REF)}.</li>
- *   <li><b>Finalización autónoma al entregar la cabaña ({@code CABIN}):</b>
- *       Cuando confirma el octavo reno y envía el {@code INFORM_REF} con las coordenadas de la cabaña,
- *       la responsabilidad de Rudolph ha concluido por completo y finaliza autónomamente ({@code doDelete()})
- *       <b>sin esperar ningún {@code CANCEL}</b>. {@code CANCEL} solo se recibe si la misión aborta antes.</li>
- * </ol>
- */
+// Agente Rudolph (rol RUDOLPH): entrega por FIPA_QUERY (JSON sin Elfo) los 8 renos y la cabaña.
 public class RudolphAgent extends Agent {
 
     private MissionContext context;
@@ -63,10 +43,7 @@ public class RudolphAgent extends Agent {
         }
     }
 
-    /**
-     * Máquina de estados ({@code step 0 -> step 1}) que atiende las consultas {@code FIPA_QUERY}
-     * del Buscador en {@code conv-rudolph-rescue} hasta entregar la posición de la cabaña.
-     */
+    // Atiende consultas FIPA_QUERY del Buscador (step 0 inicio, step 1 confirmaciones).
     private final class RudolphCoordinationBehaviour extends Behaviour {
 
         private int step = 0;
@@ -90,10 +67,7 @@ public class RudolphAgent extends Agent {
             }
         }
 
-        /**
-         * PASO 0: Recibe {@code QUERY_REF START_MISSION(runId)}, activa el primer objetivo en DBA Lab
-         * y responde con {@code INFORM_REF} que contiene el JSON del primer reno.
-         */
+        // Paso 0: recibe QUERY_REF START_MISSION(runId), activa FIRST en DBA Lab y devuelve el reno #1.
         private void handleStartMissionQuery() {
             ACLMessage msg = myAgent.blockingReceive(template);
             if (msg == null) {
@@ -128,6 +102,7 @@ public class RudolphAgent extends Agent {
                     sendNotUnderstood(msg, "Acción esperada: START_MISSION");
                     return;
                 }
+                // Extraer el runId validado por Santa y activar el primer destino en DBA Lab
                 this.runId = payload.getLong("runId");
 
                 updateState("ACTIVANDO_OBJETIVO", "grid.rescue.next-objective (FIRST)");
@@ -166,10 +141,7 @@ public class RudolphAgent extends Agent {
             }
         }
 
-        /**
-         * PASO 1 (bucle de los 8 renos): Recibe {@code QUERY_REF CONFIRM_REINDEER}, confirma en DBA Lab,
-         * lee el siguiente destino y lo devuelve con {@code INFORM_REF}. Al entregar {@code CABIN}, finaliza solo.
-         */
+        // Paso 1: confirma cada reno (CONFIRM) y devuelve el siguiente objetivo hasta entregar CABIN.
         private void handleConfirmAndNextQuery() {
             ACLMessage msg = myAgent.blockingReceive(template);
             if (msg == null) {
@@ -203,6 +175,7 @@ public class RudolphAgent extends Agent {
                     sendNotUnderstood(msg, "Acción esperada: CONFIRM_REINDEER");
                     return;
                 }
+                // Confirmar recogida del reno en DBA Lab y leer el siguiente objetivo
                 int objectiveId = payload.getInt("objectiveId");
 
                 updateState("CONFIRMANDO", "grid.rescue.next-objective (CONFIRM id=" + objectiveId + ")");

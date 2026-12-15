@@ -51,18 +51,7 @@ import javax.swing.border.LineBorder;
 import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 
-/**
- * Interfaz gráfica Swing en tiempo real para la Práctica 3 (Rescate Multiagente en Grid 2D).
- *
- * Inspirada en la paleta y diseño de agentesp2/GridVisualizerGui, actualizada siempre de forma
- * segura en el Event Dispatch Thread mediante SwingUtilities.invokeLater.
- *
- * Visualiza simultáneamente:
- * 1. Mapa mental en vivo (niebla de guerra, muros, fronteras, trayectoria, plan A*, renos y cabaña).
- * 2. Ciclo de vida y estado actual de los 4 agentes JADE (Santa, Buscador, Rudolph, Elfo).
- * 3. Flujo de mensajes FIPA ACL intercambiados (emisor, receptor, performativa, conversación, contenido).
- * 4. Estado oficial del run y eventos HTTP con DBA Lab.
- */
+// Ventana Swing en tiempo real: muestra el mapa mental, estado de los 4 agentes, tabla ACL y log HTTP.
 public class RescueMonitorGui extends JFrame implements MissionContext.Observer, AclLogger.Listener {
 
     private static final Color BG_DARK = new Color(18, 22, 31);

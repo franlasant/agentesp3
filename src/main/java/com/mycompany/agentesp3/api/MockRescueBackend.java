@@ -19,16 +19,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
-/**
- * Simulador en memoria fiel a la especificación oficial de DBA Lab (Práctica 3 · Rescate en Grid).
- *
- * Aplica todas las reglas de negocio del servidor real:
- * - Validación obligatoria de Santa antes de cualquier percepción/movimiento (RESCUE_VALIDATION_REQUIRED).
- * - Sorteo de candidato configurable (permite probar RESCUE_CANDIDATE_REJECTED).
- * - Secuencia estricta de objetivos FIRST -> 8 renos (CONFIRM con id + posición oficial) -> CABIN.
- * - Comprobación final de entrega (grid.rescue.deliver -> SUCCEEDED / RESCUE_DELIVERED).
- * - Consumo de energía finita y detección de colisión contra muros/bordes.
- */
+// Simulador local en memoria que replica las reglas de DBA Lab para tests y simulaciones sin red.
 public class MockRescueBackend implements RescueBackend {
 
     private final RescueChallengeInfo challengeInfo;

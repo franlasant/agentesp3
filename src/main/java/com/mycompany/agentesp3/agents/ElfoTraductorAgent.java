@@ -7,34 +7,7 @@ import jade.core.behaviours.Behaviour;
 import jade.lang.acl.ACLMessage;
 import jade.lang.acl.MessageTemplate;
 
-/**
- * Agente JADE: Elfo Traductor (solo JADE, sin acceso a DBA Lab).
- *
- * <p><b>Flujo completo de conversación ({@link RescueProtocol#CONV_ELF_TRANSLATION}):</b>
- * <ol>
- *   <li><b>Apertura única de sesión ({@code REQUEST} → {@code AGREE}):</b>
- *       El Buscador solicita iniciar el servicio de traducción mediante <b>un único {@code REQUEST}</b>
- *       al principio de la misión (Pr3.tutorialComunicacion.pdf §4 y Tema 3, diaps. 26–27).
- *       El Elfo se compromete respondiendo con {@code msg.createReply(ACLMessage.AGREE)}.</li>
- *   <li><b>Consultas de traducción encadenadas ({@code QUERY_REF} → {@code INFORM_REF}):</b>
- *       A partir de ahí, cada traducción se pide encadenando la conversación con {@code QUERY_REF}
- *       (Tema 3, diaps. 39–42 y 68: consultar el valor traducido de una expresión) y el Elfo responde
- *       mediante {@code msg.createReply(ACLMessage.INFORM_REF)} conservando intacto el {@code <cuerpo>}
- *       entre las fórmulas exactas:
- *       <ul>
- *         <li>{@code "Bro <cuerpo> En Plan"} → {@code "Rakas Joulupukki <cuerpo> Kiitos"}</li>
- *         <li>{@code "Hyvää joulua <cuerpo> Nähdään pian"} → {@code "Bro <cuerpo> En Plan"}</li>
- *       </ul>
- *       Si la entrada no cumple el formato exacto, responde {@code NOT_UNDERSTOOD}.</li>
- *   <li><b>Finalización:</b>
- *       <ul>
- *         <li>Si la misión termina bien ({@code "HoHoHo!"}), no se envía {@code CANCEL}.</li>
- *         <li>Si la misión falla o Santa rechaza al candidato, el Buscador envía {@code CANCEL}
- *             y el Elfo cierra su servicio <b>sin devolver ningún mensaje adicional</b> (Tema 3, diap. 50).</li>
- *       </ul>
- *   </li>
- * </ol>
- */
+// Agente Elfo Traductor (solo JADE, sin DBA Lab): traduce entre Gen Z y finlandés conservando el cuerpo.
 public class ElfoTraductorAgent extends Agent {
 
     private MissionContext context;
@@ -61,10 +34,7 @@ public class ElfoTraductorAgent extends Agent {
         }
     }
 
-    /**
-     * Behaviour del servicio de traducción: gestiona la apertura única ({@code REQUEST -> AGREE}),
-     * las consultas encadenadas ({@code QUERY_REF -> INFORM_REF}) y el cierre ante {@code CANCEL}.
-     */
+    // Gestiona la apertura (REQUEST -> AGREE), las traducciones (QUERY_REF -> INFORM_REF) y CANCEL.
     private final class TranslationServiceBehaviour extends Behaviour {
 
         private boolean finished = false;
@@ -131,6 +101,7 @@ public class ElfoTraductorAgent extends Agent {
             myAgent.send(agree);
         }
 
+        // Traduce una expresión si la sesión está abierta; si el formato falla responde NOT_UNDERSTOOD
         private void handleTranslationQuery(ACLMessage msg) {
             if (!sessionOpened) {
                 ACLMessage reply = msg.createReply(ACLMessage.NOT_UNDERSTOOD);

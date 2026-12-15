@@ -20,14 +20,7 @@ import java.util.List;
 import java.util.Scanner;
 import java.util.concurrent.TimeUnit;
 
-/**
- * Punto de entrada principal para la Práctica 3 de DBA (Rescate Multiagente en Grid 2D).
- *
- * Modos de ejecución:
- * - './run.sh server'          : Levanta el Main-Container JADE persistente (localhost:1099).
- * - './run.sh rescue [reto]'   : Lanza los 4 agentes JADE (Santa, Buscador, Rudolph, Elfo) contra DBA Lab + GUI.
- * - './run.sh sim [1|2|3]'     : Lanza los 4 agentes JADE reales en modo simulador offline + GUI.
- */
+// Punto de entrada de la Práctica 3: modos './run.sh server', 'rescue [reto]' y 'sim [1|2|3]'.
 public class Main {
 
     public static final String DEFAULT_JADE_HOST = "localhost";

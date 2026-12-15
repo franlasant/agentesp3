@@ -6,60 +6,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONObject;
 
-/**
- * Constantes, metadatos FIPA ACL, formatos lingüísticos estrictos y códecs del protocolo
- * multiagente definidos en Pr3.pdf, Pr3.tutorialComunicacion.pdf y Tema3-comunicacion.pdf.
- *
- * <p><b>Arquitectura de conversaciones (3 conversaciones aisladas, 1 mensaje raíz por hilo):</b>
- * <ol>
- *   <li><b>{@link #CONV_SANTA_MISSION} ({@link #PROTO_CONTRACT_NET}) — Santa ↔ Buscador:</b>
- *       <ul>
- *         <li>Único mensaje raíz: Santa crea {@code new ACLMessage(CFP)}.</li>
- *         <li>Buscador responde con {@code cfp.createReply(PROPOSE)}.</li>
- *         <li>Santa valida en DBA Lab y responde con {@code propose.createReply(ACCEPT_PROPOSAL)}
- *             (entregando {@code runId}) o {@code propose.createReply(REJECT_PROPOSAL)}.</li>
- *         <li>Tras rescatar los 8 renos y alcanzar la cabaña, el Buscador continúa <b>esta misma
- *             conversación</b> replicando al último {@code ACCEPT_PROPOSAL} recibido mediante
- *             {@code acceptProposal.createReply(INFORM)} (Tema 3, diaps. 58 y 61).</li>
- *         <li>Santa ejecuta {@code grid.rescue.deliver} y responde con {@code deliveryMsg.createReply(INFORM)}
- *             y contenido exacto {@code "HoHoHo!"} (o {@code FAILURE} si la entrega falla).</li>
- *       </ul>
- *   </li>
- *   <li><b>{@link #CONV_ELF_TRANSLATION} ({@link #PROTO_REQUEST} inicial + {@link #PROTO_QUERY} encadenado) — Buscador ↔ Elfo:</b>
- *       <ul>
- *         <li>Único mensaje raíz: Buscador crea {@code new ACLMessage(REQUEST)} para abrir la sesión
- *             de traducción (un único {@code REQUEST} inicial, Pr3.tutorialComunicacion.pdf §4).</li>
- *         <li>Elfo acepta el servicio con {@code request.createReply(AGREE)}.</li>
- *         <li>Cada traducción posterior encadena la conversación mediante {@code lastElfMsg.createReply(QUERY_REF)}
- *             y el Elfo responde con {@code query.createReply(INFORM_REF)} (Tema 3, diaps. 39–42)
- *             o {@code NOT_UNDERSTOOD} si el formato incumple las fórmulas exactas.</li>
- *       </ul>
- *   </li>
- *   <li><b>{@link #CONV_RUDOLPH_RESCUE} ({@link #PROTO_QUERY}) — Buscador ↔ Rudolph:</b>
- *       <ul>
- *         <li>Único mensaje raíz: Buscador crea {@code new ACLMessage(QUERY_REF)} con {@code START_MISSION} y {@code runId}.</li>
- *         <li>Rudolph consulta DBA Lab ({@code FIRST}) y responde directamente {@code query.createReply(INFORM_REF)}
- *             con el primer reno en JSON (sin {@code AGREE} repetitivos).</li>
- *         <li>Para cada uno de los 8 renos, Buscador encadena {@code lastRudolphMsg.createReply(QUERY_REF)}
- *             con {@code CONFIRM_REINDEER} y Rudolph responde {@code query.createReply(INFORM_REF)} con el
- *             siguiente destino hasta entregar {@code CABIN}, momento en que Rudolph finaliza autónomamente.</li>
- *       </ul>
- *   </li>
- * </ol>
- *
- * <p><b>Uso estricto de {@code CANCEL} (Tema 3, diap. 50):</b>
- * en misiones exitosas ({@code "HoHoHo!"}) no se envía ningún {@code CANCEL} ni acuse innecesario.
- * {@code CANCEL} se reserva exclusivamente para abortos por error, agotamiento de energía o
- * rechazo en la validación, y el receptor cierra su comportamiento sin devolver mensajes adicionales.
- *
- * <p><b>Reglas de idioma (Sección 3 de Pr3.pdf):</b>
- * <ul>
- *   <li>Generación Z (Buscador) : {@code "Bro <cuerpo> En Plan"}</li>
- *   <li>Para Santa (Finlandés)  : {@code "Rakas Joulupukki <cuerpo> Kiitos"}</li>
- *   <li>De Santa (Finlandés)    : {@code "Hyvää joulua <cuerpo> Nähdään pian"}</li>
- *   <li>Despedida final Santa   : {@code "HoHoHo!"} (sin inicio ni fin, sin pasar por el Elfo)</li>
- * </ul>
- */
+
 public final class RescueProtocol {
 
     private RescueProtocol() {}
@@ -160,13 +107,7 @@ public final class RescueProtocol {
         return content.substring(FROM_SANTA_PREFIX.length(), content.length() - FROM_SANTA_SUFFIX.length());
     }
 
-    /**
-     * Traducción bidireccional del Elfo:
-     * - "Bro <cuerpo> En Plan" -> "Rakas Joulupukki <cuerpo> Kiitos"
-     * - "Hyvää joulua <cuerpo> Nähdään pian" -> "Bro <cuerpo> En Plan"
-     * Conserva el cuerpo íntegro (identificadores, coordenadas y datos de misión).
-     * Devuelve null si el mensaje no tiene un formato válido.
-     */
+    // Traducción bidireccional del Elfo: cambia solo los marcos Gen Z <-> finlandés sin tocar <cuerpo>.
     public static String translateElf(String content) {
         if (isGenZ(content)) {
             return wrapToSanta(unwrapGenZ(content));
@@ -191,12 +132,7 @@ public final class RescueProtocol {
         return -1L;
     }
 
-    // =========================================================================
-    // PAYLOADS ESTRUCTURADOS PARA LA COMUNICACIÓN CON RUDOLPH (SIN TRADUCCIÓN)
-    // Excepción de Pr3.pdf §3: en FIPA_QUERY (conv-rudolph-rescue) no aplican
-    // las fórmulas Gen Z / finlandés ni pasa por el Elfo; se intercambian JSON.
-    // =========================================================================
-
+    // Payloads JSON para Rudolph (comunicación directa en FIPA_QUERY sin fórmulas ni Elfo).
     public static String encodeStartRudolph(long runId) {
         JSONObject obj = new JSONObject();
         obj.put("action", "START_MISSION");

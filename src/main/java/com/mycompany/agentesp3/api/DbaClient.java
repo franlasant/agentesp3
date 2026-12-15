@@ -31,17 +31,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/**
- * Cliente HTTP thread-safe para la API de DBA Lab (Práctica 3 - Rescate en Grid).
- *
- * Implementa todas las rutas descritas en la guía oficial:
- * - Descubrimiento de retos RESCUE (GET /api/v1/challenges y /challenges/{id}) y roles SANTA, PRINCIPAL, RUDOLPH.
- * - Prefijo común por participante: /api/v1/runs/{runId}/agents/{agentTypeId}/...
- * - Control de tasa global sincronizado (protección térmica >= 500 ms y prevención de 409 RUN_BUSY).
- * - Recuperación ante resultados inciertos (503 RESULT_UNCONFIRMED / fallo de red en POST /actions)
- *   mediante GET /actions/last y GET /actions/{actionId} sin duplicar sorteos, recogidas ni movimientos.
- * - Cierre automático de runs huérfanos (.active_run_id + ShutdownHook de la JVM).
- */
+// Cliente HTTP thread-safe para DBA Lab: gestión de runs, rate-limit global, recuperación 503 y cierre seguro.
 public class DbaClient {
 
     private static final Path ACTIVE_RUN_FILE = Paths.get(".active_run_id");
@@ -442,17 +432,12 @@ public class DbaClient {
         return parseJsonObject(sendRequest(request, true));
     }
 
-    /**
-     * Recuperación de acción incierta según guía oficial:
-     * consulta /actions/last, verifica actionId > último confirmado y coincidencia de input,
-     * y si sigue en STARTED consulta /actions/{actionId} con pausa hasta finalizar.
-     * Si la acción NO quedó registrada en el servidor, nunca finge éxito: devuelve estado terminal
-     * o lanza ACTION_NOT_RECORDED para que el agente resincronice o aborte limpiamente.
-     */
+    // Recupera una acción tras 503/fallo de red consultando /actions/last sin duplicar operaciones.
     private RunControl recoverParticipantAction(long runId, long agentTypeId, String actionCode,
                                                 JSONObject requestBody, DbaException originalError) throws DbaException {
         long prevActionId = lastConfirmedActionIds.getOrDefault(agentTypeId, -1L);
         try {
+            // 1. Consultar /actions/last (si da 404 aún no hay acciones registradas)
             JSONObject lastJson = null;
             try {
                 lastJson = getParticipantLastAction(runId, agentTypeId);
@@ -469,6 +454,7 @@ public class DbaClient {
                 boolean isNewer = actId > prevActionId;
                 boolean matchesCode = matchesActionInput(lastJson, actionCode, requestBody);
 
+                // 2. Si coincide con la acción recién enviada y sigue en STARTED, esperar a que termine
                 if (isNewer && matchesCode) {
                     int polls = 0;
                     while ("STARTED".equalsIgnoreCase(actStatus) && polls < 20) {
@@ -495,6 +481,7 @@ public class DbaClient {
                 }
             }
 
+            // 3. Si no quedó registrada, revisar el estado del run o pedir resincronización
             RunControl current = getRunStatus(runId);
             if (current.isTerminal()) {
                 return current;
@@ -578,6 +565,7 @@ public class DbaClient {
         GridEnergy energy = previousState != null ? previousState.getEnergy() : GridEnergy.unlimited();
         RunControl ctrl = previousState != null ? previousState.getControl() : null;
 
+        // Leer solo los sensores solicitados para ahorrar peticiones HTTP al servidor
         if (readPosition) {
             JSONObject posJson = getParticipantPerception(runId, principalTypeId, "grid.position");
             ctrl = RunControl.fromJson(posJson);
@@ -681,10 +669,7 @@ public class DbaClient {
         }
     }
 
-    /**
-     * Sincroniza la tasa global de peticiones entre hilos de agentes para respetar el retardo
-     * configurado ({@code DEFAULT_REQUEST_DELAY_MS = 500 ms}) y evitar respuestas {@code 409 RUN_BUSY}.
-     */
+    // Sincroniza el retardo global entre hilos de agentes para evitar 409 RUN_BUSY.
     private void applyGlobalRequestDelay() {
         if (this.requestDelayMs <= 0) {
             return;
@@ -703,10 +688,7 @@ public class DbaClient {
         }
     }
 
-    /**
-     * Envía una petición HTTP respetando el limitador de tasa global, reintentando automáticamente
-     * ante {@code 409 RUN_BUSY} (backoff incremental) y ante fallos transitorios de red si {@code retryable=true}.
-     */
+    // Envía una petición HTTP con rate-limit global, backoff en 409 RUN_BUSY y reintento ante fallos de red.
     private String sendRequest(HttpRequest request, boolean retryable) throws DbaException {
         int maxAttempts = retryable ? 3 : 1;
         int busyRetries = 0;

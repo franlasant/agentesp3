@@ -22,47 +22,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
-/**
- * Agente JADE: Buscador (rol {@code PRINCIPAL} en DBA Lab).
- *
- * <p>Es el único agente que lee sensores ({@code grid.position}, {@code grid.bumpers}, {@code grid.energy})
- * y ejecuta movimientos ({@code grid.move.*}) en el mapa, conservando su {@link MentalMap} entre los 9 destinos.
- *
- * <p><b>Flujo de mensajes FIPA ACL (3 conversaciones aisladas, encadenadas siempre con {@code createReply()}):</b>
- * <ol>
- *   <li><b>Santa ↔ Buscador ({@link RescueProtocol#CONV_SANTA_MISSION}, {@code FIPA_CONTRACT_NET}):</b>
- *       <ul>
- *         <li>Recibe {@code CFP} de Santa → lo traduce vía Elfo → responde {@code cfp.createReply(PROPOSE)}.</li>
- *         <li>Recibe {@code ACCEPT_PROPOSAL} (con {@code runId}) o {@code REJECT_PROPOSAL}, guarda
- *             este último mensaje en {@code lastSantaMsg} y lo traduce vía Elfo.</li>
- *         <li>Al completar los 8 renos y llegar a la cabaña, <b>continúa la misma conversación</b>
- *             replicando directamente al {@code ACCEPT_PROPOSAL} guardado:
- *             {@code lastSantaMsg.createReply(ACLMessage.INFORM)} (Tema 3, diaps. 58 y 61).</li>
- *         <li>Recibe {@code INFORM} con {@code "HoHoHo!"} (entendido sin Elfo) y finaliza limpiamente
- *             <b>sin enviar ningún {@code CANCEL}</b>.</li>
- *       </ul>
- *   </li>
- *   <li><b>Buscador ↔ Elfo ({@link RescueProtocol#CONV_ELF_TRANSLATION}):</b>
- *       <ul>
- *         <li>En la primera traducción abre la sesión con <b>un único {@code new ACLMessage(REQUEST)}</b>
- *             y recibe {@code AGREE} (guardado en {@code lastElfMsg}).</li>
- *         <li>Cada traducción posterior encadena la conversación mediante
- *             {@code lastElfMsg.createReply(ACLMessage.QUERY_REF)} y recibe {@code INFORM_REF}.</li>
- *       </ul>
- *   </li>
- *   <li><b>Buscador ↔ Rudolph ({@link RescueProtocol#CONV_RUDOLPH_RESCUE}, {@code FIPA_QUERY}):</b>
- *       <ul>
- *         <li>Primer destino: crea un único {@code new ACLMessage(QUERY_REF)} ({@code START_MISSION}, {@code runId})
- *             en JSON directo (sin Elfo) y recibe {@code INFORM_REF} (guardado en {@code lastRudolphMsg}).</li>
- *         <li>Renos 1..8: encadena {@code lastRudolphMsg.createReply(ACLMessage.QUERY_REF)} ({@code CONFIRM_REINDEER})
- *             y recibe {@code INFORM_REF} con el siguiente reno o la cabaña ({@code CABIN}).</li>
- *       </ul>
- *   </li>
- * </ol>
- *
- * <p><b>Política de {@code CANCEL}:</b> únicamente se envía {@code CANCEL} (replicado al último mensaje de cada
- * conversación activa) si Santa rechaza al candidato o si ocurre un fallo/aborto irrecuperable en ruta.
- */
+// Agente Buscador (rol PRINCIPAL): único agente que lee sensores y navega entre los 9 objetivos,
+// coordinándose por FIPA ACL con Santa (FIPA_CONTRACT_NET), Elfo (REQUEST+QUERY_REF) y Rudolph (FIPA_QUERY).
 public class BuscadorAgent extends Agent {
 
     private MissionContext context;
@@ -115,16 +76,11 @@ public class BuscadorAgent extends Agent {
     // SERVICIO DE TRADUCCIÓN CON EL ELFO (1 REQUEST inicial + QUERY_REF encadenado)
     // =========================================================================
 
-    /**
-     * Traduce un mensaje entre Generación Z y finlandés utilizando al Elfo Traductor.
-     *
-     * <p>La primera vez que se invoca abre la sesión enviando <b>un único {@code REQUEST}</b>
-     * y esperando {@code AGREE}. Todas las traducciones sucesivas reutilizan la conversación
-     * mediante {@code lastElfMsg.createReply(ACLMessage.QUERY_REF)} y reciben {@code INFORM_REF}.
-     */
+    // Traduce un texto vía Elfo encadenando QUERY_REF -> INFORM_REF con createReply().
     private String translateWithElf(String content) {
         ensureElfSessionOpened();
 
+        // Enviar consulta QUERY_REF enlazada con replyWith único
         String replyTag = "elf-q-" + (++elfSeq);
         ACLMessage query = lastElfMsg.createReply(ACLMessage.QUERY_REF);
         query.setProtocol(RescueProtocol.PROTO_QUERY);
@@ -134,6 +90,7 @@ public class BuscadorAgent extends Agent {
         AclLogger.logSend(getLocalName(), query);
         send(query);
 
+        // Esperar exactamente el INFORM_REF correlacionado con este replyTag
         MessageTemplate tpl = MessageTemplate.and(
                 MessageTemplate.MatchConversationId(RescueProtocol.CONV_ELF_TRANSLATION),
                 MessageTemplate.MatchInReplyTo(replyTag)
@@ -152,13 +109,12 @@ public class BuscadorAgent extends Agent {
         return resp.getContent();
     }
 
-    /**
-     * Envía el único {@code REQUEST} de apertura de sesión al Elfo si aún no se había abierto.
-     */
+    // Envía el único REQUEST inicial al Elfo (si la sesión no existe) y espera AGREE.
     private void ensureElfSessionOpened() {
         if (lastElfMsg != null) {
             return;
         }
+        // Abrir sesión de traducción una sola vez con REQUEST
         String openTag = "elf-open-1";
         ACLMessage openReq = new ACLMessage(ACLMessage.REQUEST);
         openReq.addReceiver(new AID(context.getElfoName(), AID.ISLOCALNAME));
@@ -172,6 +128,7 @@ public class BuscadorAgent extends Agent {
         AclLogger.logSend(getLocalName(), openReq);
         send(openReq);
 
+        // Esperar AGREE del Elfo y guardarlo para encadenar los futuros QUERY_REF
         MessageTemplate tpl = MessageTemplate.and(
                 MessageTemplate.MatchConversationId(RescueProtocol.CONV_ELF_TRANSLATION),
                 MessageTemplate.MatchInReplyTo(openTag)
@@ -207,10 +164,7 @@ public class BuscadorAgent extends Agent {
         send(cancel);
     }
 
-    /**
-     * Notifica {@code CANCEL} a los agentes de soporte únicamente cuando la misión fracasa,
-     * es rechazada por Santa o debe abortarse en ruta (Tema 3, diap. 50).
-     */
+    // Envía CANCEL a los agentes de soporte solo cuando la misión falla o se rechaza.
     private void cancelSupportAgentsOnFailure(boolean includeSanta, String reason) {
         if (!rudolphCompleted) {
             sendCancel(lastRudolphMsg, context.getRudolphName(), RescueProtocol.CONV_RUDOLPH_RESCUE, reason);
@@ -260,10 +214,7 @@ public class BuscadorAgent extends Agent {
             }
         }
 
-        /**
-         * PASO 0: Recibe el {@code CFP} de Santa, lo traduce vía Elfo, traduce su oferta Gen Z
-         * a finlandés Para Santa y responde con {@code cfp.createReply(PROPOSE)}.
-         */
+        // Paso 0: recibe CFP de Santa, traduce en ambos sentidos y responde PROPOSE.
         private void awaitSantaCfpAndPropose() {
             ACLMessage cfp = myAgent.blockingReceive(santaMissionTpl);
             if (cfp == null) {
@@ -287,6 +238,7 @@ public class BuscadorAgent extends Agent {
                 String volunteerGenZ = RescueProtocol.wrapGenZ("I volunteer.");
                 String volunteerFinnish = translateWithElf(volunteerGenZ);
 
+                // Responder PROPOSE manteniendo la misma conversación FIPA_CONTRACT_NET
                 ACLMessage propose = cfp.createReply(ACLMessage.PROPOSE);
                 propose.setReplyWith("buscador-propose-1");
                 propose.setContent(volunteerFinnish);
@@ -300,11 +252,7 @@ public class BuscadorAgent extends Agent {
             }
         }
 
-        /**
-         * PASO 1: Espera el {@code ACCEPT_PROPOSAL} (o {@code REJECT_PROPOSAL}) de Santa en la misma
-         * conversación {@code conv-santa-mission}. Guarda ese mensaje en {@code lastSantaMsg} para
-         * poder replicar directamente a él cuando se declare la entrega en la cabaña.
-         */
+        // Paso 1: espera ACCEPT_PROPOSAL (con runId) o REJECT_PROPOSAL y guarda lastSantaMsg.
         private void awaitSantaValidationResult() {
             ACLMessage msg = myAgent.blockingReceive(santaMissionTpl);
             if (msg == null) {
@@ -317,6 +265,7 @@ public class BuscadorAgent extends Agent {
                 String translated = translateWithElf(msg.getContent());
                 System.out.println("[Buscador] Respuesta de Santa traducida: " + translated);
 
+                // Si acepta, extraer el runId para pasárselo a Rudolph; si rechaza, cancelar soporte
                 if (msg.getPerformative() == ACLMessage.ACCEPT_PROPOSAL) {
                     this.runId = RescueProtocol.extractRunId(translated);
                     if (this.runId <= 0) {
@@ -337,10 +286,7 @@ public class BuscadorAgent extends Agent {
             }
         }
 
-        /**
-         * PASO 2: Inicia la conversación {@code conv-rudolph-rescue} ({@code FIPA_QUERY}) creando
-         * el único {@code new ACLMessage(QUERY_REF)} con {@code START_MISSION} y {@code runId}.
-         */
+        // Paso 2: inicia conv-rudolph-rescue (FIPA_QUERY) pasando el runId en JSON directo sin Elfo.
         private void requestFirstObjectiveFromRudolph() {
             String replyTag = "rudolph-q-start";
             ACLMessage query = new ACLMessage(ACLMessage.QUERY_REF);
@@ -365,23 +311,7 @@ public class BuscadorAgent extends Agent {
             this.step = 3;
         }
 
-        /**
-         * PASO 3: Avanza un paso hacia el objetivo actual ({@code REINDEER} o {@code CABIN})
-         * optimizando lecturas HTTP y conservando el {@link MentalMap} acumulado.
-         *
-         * <p>Subfases de cada iteración:
-         * <ol>
-         *   <li><b>Lectura mínima de sensores (4 POSTs → 1-2 POSTs/paso):</b> sincronización completa al inicio
-         *       o tras resincronizar; en celdas con vecinos {@code UNKNOWN} solo lee {@code grid.bumpers};
-         *       en celdas con los 4 vecinos ya conocidos usa bumpers sintéticos (0 POSTs de percepción).</li>
-         *   <li><b>Verificación oficial de llegada:</b> al pisar el objetivo consulta {@code grid.position}
-         *       (y energía si aplica) en DBA Lab antes de avanzar a Rudolph ({@code step=4}) o Santa ({@code step=5}).</li>
-         *   <li><b>Comprobación preventiva de energía finita</b> antes de emitir movimiento.</li>
-         *   <li><b>Selección y ejecución de movimiento seguro:</b> planifica con {@link PathPlanner},
-         *       ejecuta {@code principalMove} (resincronizando ante {@code ACTION_NOT_RECORDED} tras 503)
-         *       y actualiza posición y energía locales si fue {@code APPLIED}.</li>
-         * </ol>
-         */
+        // Paso 3: avanza un paso hacia el objetivo reduciendo peticiones HTTP y conservando MentalMap.
         private void navigateOneStepTowardsObjective() {
             context.applyUiPacing();
             try {
@@ -524,10 +454,7 @@ public class BuscadorAgent extends Agent {
             }
         }
 
-        /**
-         * PASO 4: Encadena la conversación con Rudolph mediante {@code lastRudolphMsg.createReply(QUERY_REF)}
-         * para confirmar el reno recién alcanzado y consultar el siguiente objetivo.
-         */
+        // Paso 4: confirma a Rudolph el reno alcanzado vía QUERY_REF y recoge el siguiente destino.
         private void confirmReindeerAndGetNextObjective() {
             GridPosition pos = gridState.getCurrentPosition();
             String replyTag = "rudolph-q-confirm-" + currentObjective.getId();
@@ -550,15 +477,7 @@ public class BuscadorAgent extends Agent {
             this.step = 3;
         }
 
-        /**
-         * PASO 5: Declara la entrega en la cabaña a Santa.
-         *
-         * <p><b>Clave de protocolo:</b> no se abre ninguna conversación nueva ni se usa {@code REQUEST};
-         * se continúa {@code conv-santa-mission} replicando directamente al {@code ACCEPT_PROPOSAL} guardado
-         * en {@code lastSantaMsg} con performativa {@code INFORM} (Tema 3, diaps. 58 y 61).
-         * Al recibir {@code "HoHoHo!"}, se comprende directamente sin Elfo y se cierra la misión
-         * <b>sin enviar {@code CANCEL}</b>.
-         */
+        // Paso 5: declara la llegada en conv-santa-mission (INFORM sobre lastSantaMsg) y espera "HoHoHo!".
         private void declareDeliveryToSanta() {
             try {
                 updateState("TRADUCIENDO_ENTREGA", "Traduciendo aviso de llegada a la cabaña vía Elfo");
@@ -658,11 +577,7 @@ public class BuscadorAgent extends Agent {
             updateState("NAVEGANDO", label);
         }
 
-        /**
-         * Consulta {@link PathPlanner} y valida que la acción elegida no choque con los bumpers actuales.
-         * Si una dirección propuesta estuviera bloqueada según los bumpers reales, marca el obstáculo
-         * en {@link MentalMap}, invalida el plan y replanifica (hasta 4 direcciones cardinales).
-         */
+        // Consulta el planificador y comprueba contra los bumpers reales que la casilla no esté bloqueada.
         private GridAction selectValidatedSafeAction() {
             for (int attempt = 0; attempt < 4; attempt++) {
                 Optional<GridAction> planned = planner.findNextAction(

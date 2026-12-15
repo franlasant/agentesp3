@@ -15,22 +15,8 @@ import java.util.PriorityQueue;
 import java.util.Queue;
 import java.util.Set;
 
-/**
- * Planificador de rutas jerárquico y escalable para la Práctica 3 (Rescate Multiobjetivo en Grid 2D).
- *
- * Combina dos niveles según la escala del mapa:
- * 1. Mapas manejables (rectángulo global <= 160.000 celdas, ej. M1 100x100):
- *    - BFS exacto 1x1 inverso sobre array primitivo int[] (sin GC) + A* sobre celdas FREE conocidas.
- * 2. Mapas masivos (M2 1.000x1.000 y M3 10.000x10.000):
- *    - Planificación jerárquica en 2 niveles (Coarse-Edge Global BFS + Fine Local BFS):
- *      * Nivel global: rejilla gruesa persistente de macro-celdas (S=5 en M2 -> 250x250; S=25 en M3 -> 420x420)
- *        que cubre el mapa entero (~700 KB, ~1-2 ms por BFS). Nunca olvida muros lejanos y balancea
- *        globalmente todas las ramas del laberinto (evitando tanto el yo-yo de ventanas como los rodeos ciegos de Bug2).
- *      * Nivel local: BFS fino exacto dentro de la macro-celda actual (25x25 = 625 celdas) hacia la frontera
- *        de la siguiente macro-celda óptima (o en vecindario 3x3 si el destino ya está cerca). Si los muros
- *        sellan completamente el paso a una macro-celda vecina, se bloquea esa arista dirigida en el grafo
- *        global y se recalcula el BFS global al instante.
- */
+// Planificador jerárquico: BFS exacto 1x1 + A* en mapas <= 160.000 celdas (M1),
+// y BFS-Coarse en 2 niveles (macro-celdas globales + BFS fino local) en mapas masivos (M2/M3).
 public class PathPlanner {
 
     public enum HeuristicMode {
@@ -95,16 +81,7 @@ public class PathPlanner {
     private boolean[] localBlocked = new boolean[0];
     private int[] localQueue = new int[0];
 
-    /**
-     * Nodo de búsqueda A* con ordenación determinista multi-criterio:
-     * <ol>
-     *   <li>Menor coste total {@code f = g + h} (prioriza la heurística BFS).</li>
-     *   <li>Menor {@code g} (desempata hacia el camino ya recorrido más corto).</li>
-     *   <li>Menor {@code visits} (evita oscilar o repetir celdas ya pisadas).</li>
-     *   <li>Mayor {@code unknownNeighbors} (prefiere fronteras sin explorar).</li>
-     *   <li>Orden FIFO {@code sequenceOrder} para garantizar determinismo.</li>
-     * </ol>
-     */
+    // Nodo A* ordenado por f=g+h, menor g, menos visitas, más vecinos UNKNOWN y orden FIFO.
     private static final class SearchNode implements Comparable<SearchNode> {
         final GridPosition position;
         final SearchNode parent;
@@ -143,15 +120,7 @@ public class PathPlanner {
         }
     }
 
-    /**
-     * Decide la siguiente acción cardinal para avanzar hacia {@code target} usando el mapa mental persistente:
-     * <ul>
-     *   <li>En mapas masivos (área envolvente &gt; 160.000 celdas, ej. M2 y M3), delega en la
-     *       planificación jerárquica {@code COARSE_BFS} de 2 niveles.</li>
-     *   <li>En mapas manejables (ej. M1 100×100), reutiliza el plan A* cacheado si el agente está en
-     *       {@code expectedPosition}, o replanifica con heurística {@code BFS_EXACT} sobre {@code int[]}.</li>
-     * </ul>
-     */
+    // Decide la siguiente acción hacia target (COARSE_BFS en M2/M3; BFS_EXACT + A* en M1).
     public Optional<GridAction> findNextAction(GridPosition start, GridPosition target, MentalMap mentalMap) {
         if (start == null || target == null || mentalMap == null || start.equals(target)) {
             currentPlan.clear();
@@ -189,6 +158,7 @@ public class PathPlanner {
             currentPlan.clear();
         }
 
+        // Usar atajo hacia frontera adyacente o replanificar con A* sobre lo conocido
         ensureExactBfsReady(start, target, mentalMap);
 
         GridAction directAction = findDirectForwardFrontier(start, target, mentalMap);
@@ -226,21 +196,7 @@ public class PathPlanner {
         return searchKnownMap(start, target, mentalMap);
     }
 
-    // =========================================================================
-    // PLANIFICACIÓN JERÁRQUICA PARA MAPAS MASIVOS (M2 1.000x1.000 / M3 10.000x10.000)
-    // =========================================================================
-
-    /**
-     * Planificador jerárquico de 2 niveles para mapas masivos (M2/M3):
-     * <ol>
-     *   <li>Si estamos junto al objetivo, entra directo.</li>
-     *   <li>Si estamos en el vecindario 3×3 de macro-celdas del objetivo, ejecuta un BFS fino local exacto.</li>
-     *   <li>En el resto de casos, consulta el BFS global sobre macro-celdas ({@code coarseDist}), elige el
-     *       mejor macro-vecino con arista abierta y resuelve un BFS fino S×S hasta esa frontera.</li>
-     *   <li>Si los muros sellan la frontera elegida, activa el bit correspondiente en {@code coarseBlockedEdges}
-     *       y recalcula el BFS global en ~1-2 ms.</li>
-     * </ol>
-     */
+    // Planificador en 2 niveles para M2/M3: BFS grueso global + BFS fino local (o vecindario 3x3).
     private Optional<GridAction> findNextActionHierarchical(GridPosition start, GridPosition target, MentalMap mentalMap) {
         if (!mentalMap.isTransitable(target)) {
             return Optional.empty();
@@ -254,6 +210,7 @@ public class PathPlanner {
             }
         }
 
+        // Inicializar rejilla gruesa y convertir coordenadas reales a índices de macro-celda
         ensureCoarseGridInitialized(start, target, mentalMap);
         heuristicMode = HeuristicMode.COARSE_BFS;
 
@@ -364,10 +321,7 @@ public class PathPlanner {
         return fallback.isEmpty() ? Optional.empty() : Optional.of(fallback.get(0));
     }
 
-    /**
-     * Inicializa la rejilla gruesa persistente adaptada a la escala del mapa:
-     * M2 (&le;1.200) usa bloques 5×5 (rejilla 250×250) y M3 (&le;10.499) usa bloques 25×25 (rejilla 420×420).
-     */
+    // Ajusta el tamaño de macro-celda (S=5 en M2 -> 250x250; S=25 en M3 -> 420x420).
     private void ensureCoarseGridInitialized(GridPosition start, GridPosition target, MentalMap mentalMap) {
         int maxCoord = Math.max(
                 Math.max(Math.max(start.getX(), start.getY()), Math.max(target.getX(), target.getY())),
@@ -405,11 +359,7 @@ public class PathPlanner {
         return c;
     }
 
-    /**
-     * BFS inverso global sobre todo el mapa en resolución gruesa (ej. 420x420 para M3 10.000x10.000).
-     * Respeta aristas dirigidas bloqueadas: para llegar desde 'from' hacia 'to' en dirección 'd',
-     * verifica que (coarseBlockedEdges[from] & (1 << d)) == 0.
-     */
+    // BFS inverso global sobre macro-celdas respetando aristas selladas en coarseBlockedEdges.
     private void computeCoarseBfs(int tcx, int tcy) {
         bfsComputations++;
         int total = coarseDim * coarseDim;
@@ -418,6 +368,7 @@ public class PathPlanner {
         int tIdx = tcy * coarseDim + tcx;
         coarseDist[tIdx] = 0;
 
+        // Propagar distancias 1x1 desde el destino por toda la ventana
         int head = 0;
         int tail = 0;
         coarseQueue[tail++] = tIdx;
@@ -467,11 +418,7 @@ public class PathPlanner {
         coarseDistDirty = false;
     }
 
-    /**
-     * BFS fino exacto dentro de la macro-celda (scx, scy) de tamaño S x S (ej. 25x25 = 625 celdas)
-     * desde las celdas de salida transitables hacia la macro-celda vecina en dirección 'dir'.
-     * Devuelve la siguiente acción segura hacia el vecino, o null si el paso está completamente sellado.
-     */
+    // BFS fino SxS dentro de la macro-celda actual hacia el borde con el bloque vecino (null si está sellado).
     private GridAction stepWithinCoarseCellTowardNeighbor(GridPosition start, GridPosition target,
                                                           MentalMap mentalMap, int scx, int scy, int dir) {
         int minX = scx * coarseStep;
@@ -495,6 +442,7 @@ public class PathPlanner {
             }
         }
 
+        // Propagar distancias 1x1 desde el destino por toda la ventana
         int head = 0;
         int tail = 0;
         GridAction crossAction = CARDINALS[dir];
@@ -599,6 +547,7 @@ public class PathPlanner {
         }
 
         // Descender por el gradiente exacto del BFS local eligiendo el vecino FREE con menor distancia
+        // Elegir el vecino FREE que más reduzca la distancia local al objetivo
         GridAction bestAction = null;
         int bestTargetDist = Integer.MAX_VALUE;
         int bestVisits = Integer.MAX_VALUE;
@@ -629,10 +578,7 @@ public class PathPlanner {
         return bestAction;
     }
 
-    /**
-     * BFS fino exacto sobre un rectángulo local [boxMinX..boxMaxX, boxMinY..boxMaxY] directamente hacia 'target'.
-     * Se usa cuando el buscador ya está en el vecindario 3x3 de macro-celdas del objetivo.
-     */
+    // BFS fino local directo al objetivo dentro del vecindario 3x3 de macro-celdas.
     private GridAction stepByLocalFineBfsToPoint(GridPosition start, GridPosition target, MentalMap mentalMap,
                                                  int minX, int maxX, int minY, int maxY) {
         int w = maxX - minX + 1;
@@ -643,6 +589,7 @@ public class PathPlanner {
         Arrays.fill(localBlocked, 0, size, false);
         Arrays.fill(localDist, 0, size, UNREACHABLE);
 
+        // Cargar obstáculos del mapa dentro de la caja local
         for (GridPosition obs : mentalMap.getObstacles()) {
             int ox = obs.getX();
             int oy = obs.getY();
@@ -663,11 +610,13 @@ public class PathPlanner {
             return null;
         }
 
+        // Propagar distancias 1x1 desde el destino por toda la ventana
         int head = 0;
         int tail = 0;
         localDist[tIdx] = 0;
         localQueue[tail++] = tIdx;
 
+        // Expandir BFS inverso desde target hasta alcanzar startIdx
         int startIdx = sy * w + sx;
         while (head < tail) {
             int idx = localQueue[head++];
@@ -713,6 +662,7 @@ public class PathPlanner {
             return null;
         }
 
+        // Elegir el vecino FREE que más reduzca la distancia local al objetivo
         GridAction bestAction = null;
         int bestVisits = Integer.MAX_VALUE;
         for (int d = 0; d < 4; d++) {
@@ -768,10 +718,7 @@ public class PathPlanner {
         return (gWidth * gHeight) > BFS_MAX_BOUNDING_AREA;
     }
 
-    /**
-     * A* sobre las celdas {@link CellType#FREE} conocidas hasta alcanzar {@code target}
-     * o la mejor celda frontera alcanzable (estilo exploración incremental).
-     */
+    // A* sobre celdas FREE conocidas hasta target o la mejor celda frontera alcanzable.
     private List<GridAction> searchKnownMap(GridPosition start, GridPosition target, MentalMap mentalMap) {
         replanCount++;
 
@@ -789,6 +736,7 @@ public class PathPlanner {
         openSet.add(root);
         bestG.put(start, 0);
 
+        // Evaluar nodos por menor f=g+h; parar al alcanzar target o una frontera útil
         while (!openSet.isEmpty()) {
             SearchNode current = openSet.poll();
 
@@ -803,6 +751,7 @@ public class PathPlanner {
             }
             totalExpandedNodes++;
 
+            // Expandir solo vecinos confirmados como FREE en MentalMap
             for (GridAction action : GridAction.values()) {
                 GridPosition neighborPos = current.position.neighbor(action);
                 if (closedSet.contains(neighborPos) || !mentalMap.isKnownFree(neighborPos)) {
@@ -836,6 +785,7 @@ public class PathPlanner {
             return null;
         }
         int currentH = h(start, target);
+        // Elegir el vecino FREE que más reduzca la distancia local al objetivo
         GridAction bestAction = null;
         int bestUnknownNeighbors = -1;
 
@@ -893,10 +843,7 @@ public class PathPlanner {
         }
     }
 
-    /**
-     * BFS inverso exacto 1×1 desde {@code target} sobre arrays primitivos ({@code winDist}, {@code winBlocked})
-     * asumiendo transitables las celdas {@code UNKNOWN}, evitando crear objetos durante la búsqueda.
-     */
+    // BFS inverso exacto 1x1 desde target sobre arrays primitivos (asume libre lo desconocido).
     private void computeExactBfs(GridPosition target, MentalMap mentalMap,
                                  int minX, int maxX, int minY, int maxY) {
         bfsComputations++;
@@ -913,6 +860,7 @@ public class PathPlanner {
         winH = h;
 
         Arrays.fill(winBlocked, 0, size, false);
+        // Cargar obstáculos del mapa dentro de la caja local
         for (GridPosition obs : mentalMap.getObstacles()) {
             int ox = obs.getX();
             int oy = obs.getY();
@@ -932,6 +880,7 @@ public class PathPlanner {
             return;
         }
 
+        // Propagar distancias 1x1 desde el destino por toda la ventana
         int head = 0;
         int tail = 0;
         winDist[tIdx] = 0;

@@ -9,13 +9,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 
-/**
- * Mapa mental espacial persistente del buscador durante toda la misión de rescate
- * (conserva lo explorado al pasar de un reno al siguiente y hacia la cabaña).
- *
- * Incluye contador de obstáculos (obstacleCount) para que PathPlanner solo recalcule
- * la heurística BFS cuando realmente aparece un muro nuevo o cambia el destino.
- */
+// Mapa mental persistente del buscador (conserva obstáculos y casillas entre objetivos).
 public class MentalMap {
 
     // Estado conocido del grid, frecuencia de visitas (anti-bucles) y conjunto de muros

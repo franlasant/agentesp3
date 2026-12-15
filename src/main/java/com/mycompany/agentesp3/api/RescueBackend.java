@@ -8,11 +8,7 @@ import com.mycompany.agentesp3.model.grid.GridPosition;
 import com.mycompany.agentesp3.model.grid.GridState;
 import java.util.function.Consumer;
 
-/**
- * Interfaz común para el entorno de rescate (producción DBA Lab o simulador local offline).
- * Permite ejecutar los 4 agentes JADE reales tanto contra el servidor orca.ugr.es como en modo
- * simulación/test sin modificar el protocolo de comunicación ni la navegación.
- */
+// Interfaz común entre el servidor DBA Lab real y el simulador local offline.
 public interface RescueBackend {
 
     RescueChallengeInfo getChallengeInfo();

@@ -11,31 +11,7 @@ import jade.core.behaviours.Behaviour;
 import jade.lang.acl.ACLMessage;
 import jade.lang.acl.MessageTemplate;
 
-/**
- * Agente JADE: Santa Claus (rol {@code SANTA} en DBA Lab).
- *
- * <p><b>Flujo completo de conversación ({@link RescueProtocol#CONV_SANTA_MISSION}, protocolo {@code FIPA_CONTRACT_NET}):</b>
- * <ol>
- *   <li><b>Paso 0 ({@code CFP} — único mensaje raíz de la conversación):</b>
- *       Santa inicia {@code conv-santa-mission} creando {@code new ACLMessage(ACLMessage.CFP)}
- *       en formato finlandés <i>De Santa</i> ({@code "Hyvää joulua ... Nähdään pian"}).</li>
- *   <li><b>Paso 1 ({@code PROPOSE} → {@code ACCEPT_PROPOSAL} / {@code REJECT_PROPOSAL}):</b>
- *       Espera el {@code PROPOSE} del Buscador en formato <i>Para Santa</i> ({@code "Rakas Joulupukki ... Kiitos"}).
- *       Abre la partida en DBA Lab ({@code POST /api/v1/runs}) y ejecuta {@code grid.rescue.validate}.
- *       Responde mediante {@code msg.createReply(...)} con {@code ACCEPT_PROPOSAL} (incluyendo {@code runId})
- *       o {@code REJECT_PROPOSAL} (cerrando la misión si falla el sorteo).</li>
- *   <li><b>Paso 2 ({@code INFORM} de entrega → {@code INFORM "HoHoHo!"} / {@code FAILURE}):</b>
- *       Tras rescatar los 8 renos y llegar a la cabaña, el Buscador <b>continúa la misma conversación</b>
- *       respondiendo directamente al {@code ACCEPT_PROPOSAL} con {@code ACLMessage.INFORM}
- *       (Tema 3, diaps. 58 y 61: en Contract Net el participante informa la finalización de la tarea adjudicada).
- *       Santa ejecuta {@code grid.rescue.deliver} y responde vía {@code msg.createReply(...)} con:
- *       <ul>
- *         <li>{@code INFORM} con contenido exacto {@code "HoHoHo!"} (sin prefijo/sufijo, Pr3.pdf §3) si hay éxito.</li>
- *         <li>{@code FAILURE} en finlandés <i>De Santa</i> si la entrega no es válida o hay error técnico.</li>
- *       </ul>
- *       Tras enviar {@code "HoHoHo!"}, la conversación y el agente terminan limpiamente sin esperar ni enviar {@code CANCEL}.</li>
- * </ol>
- */
+// Agente Santa Claus (rol SANTA): coordina la misión en conv-santa-mission (FIPA_CONTRACT_NET).
 public class SantaAgent extends Agent {
 
     private MissionContext context;
@@ -67,10 +43,7 @@ public class SantaAgent extends Agent {
         }
     }
 
-    /**
-     * Máquina de estados finita ({@code switch(step)}) que gobierna toda la conversación
-     * {@code FIPA_CONTRACT_NET} entre Santa y el Buscador en {@code conv-santa-mission}.
-     */
+    // Máquina de estados (step 0 -> 1 -> 2) de la conversación FIPA_CONTRACT_NET con el Buscador.
     private final class SantaMissionBehaviour extends Behaviour {
 
         private int step = 0;
@@ -96,11 +69,7 @@ public class SantaAgent extends Agent {
             }
         }
 
-        /**
-         * PASO 0: Envía la convocatoria inicial {@code CFP} al Buscador.
-         * Es el único {@code new ACLMessage(...)} que se crea en la conversación {@code conv-santa-mission};
-         * todos los mensajes posteriores entre Santa y Buscador se encadenan con {@code createReply()}.
-         */
+        // Paso 0: envía el CFP inicial en finlandés (único mensaje raíz; el resto usa createReply).
         private void sendVolunteerCfp() {
             // Breve pausa de cortesía para asegurar que Buscador, Rudolph y Elfo han arrancado sus behaviours
             try {
@@ -109,6 +78,7 @@ public class SantaAgent extends Agent {
                 Thread.currentThread().interrupt();
             }
 
+            // Montar el CFP con protocolo, conversación, ontología e idioma finlandés De Santa
             ACLMessage cfp = new ACLMessage(ACLMessage.CFP);
             cfp.addReceiver(new AID(context.getBuscadorName(), AID.ISLOCALNAME));
             cfp.setProtocol(RescueProtocol.PROTO_CONTRACT_NET);
@@ -124,10 +94,7 @@ public class SantaAgent extends Agent {
             this.step = 1;
         }
 
-        /**
-         * PASO 1: Recibe la oferta {@code PROPOSE} del Buscador, crea el {@code run} en DBA Lab,
-         * ejecuta {@code grid.rescue.validate} y responde con {@code ACCEPT_PROPOSAL} o {@code REJECT_PROPOSAL}.
-         */
+        // Paso 1: recibe PROPOSE, crea el run, valida al voluntario y responde ACCEPT o REJECT.
         private void handleVolunteerProposal() {
             updateState("ESPERANDO_PROPUESTA", "Esperando PROPOSE del buscador");
             MessageTemplate tpl = MessageTemplate.or(
@@ -173,9 +140,8 @@ public class SantaAgent extends Agent {
                 RunControl valCtrl = backend.santaValidate(activeRunId);
                 context.notifyRunUpdated(activeRunId, valCtrl);
 
+                // Enviar ACCEPT_PROPOSAL con el runId y fijar replyWith para enlazar el INFORM final
                 if (valCtrl.isActive()) {
-                    // Réplica ACCEPT_PROPOSAL: conserva conversation-id, protocol, ontology, language e in-reply-to.
-                    // Fija replyWith para que la futura entrega (INFORM) de Buscador quede enlazada a este mensaje.
                     ACLMessage accept = msg.createReply(ACLMessage.ACCEPT_PROPOSAL);
                     accept.setReplyWith("santa-accept-" + activeRunId);
                     accept.setContent(RescueProtocol.wrapFromSanta("Accepted runId=" + activeRunId + "."));
@@ -208,11 +174,7 @@ public class SantaAgent extends Agent {
             }
         }
 
-        /**
-         * PASO 2: Espera en la misma conversación {@code conv-santa-mission} la notificación de entrega
-         * del Buscador (un {@code INFORM} replicado al {@code ACCEPT_PROPOSAL}) o un {@code CANCEL}/{@code FAILURE}
-         * en caso de aborto en ruta.
-         */
+        // Paso 2: espera el INFORM de entrega en la cabaña (o CANCEL/FAILURE si aborta en ruta).
         private void handleDeliveryDeclaration() {
             MessageTemplate tpl = MessageTemplate.or(
                     missionTemplate,
@@ -238,8 +200,7 @@ public class SantaAgent extends Agent {
                 return;
             }
 
-            // En Contract Net (Tema 3, diaps. 58 y 61), tras ACCEPT_PROPOSAL el participante comunica
-            // la finalización de la tarea con INFORM en formato Para Santa (no con un REQUEST nuevo).
+            // En Contract Net el participante confirma la tarea adjudicada con INFORM en formato Para Santa
             if (msg.getPerformative() != ACLMessage.INFORM || !RescueProtocol.isToSanta(msg.getContent())) {
                 ACLMessage reply = msg.createReply(ACLMessage.NOT_UNDERSTOOD);
                 reply.setContent(RescueProtocol.wrapFromSanta("Invalid delivery message."));
@@ -251,13 +212,13 @@ public class SantaAgent extends Agent {
             }
 
             try {
+                // Comprobar entrega oficial en DBA Lab y responder "HoHoHo!" puro o FAILURE
                 updateState("VERIFICANDO_ENTREGA", "Ejecutando grid.rescue.deliver en DBA Lab");
                 RunControl deliverCtrl = backend.santaDeliver(activeRunId);
                 context.notifyRunUpdated(activeRunId, deliverCtrl);
 
                 if (deliverCtrl.isSucceeded()) {
-                    // Réplica final INFORM con "HoHoHo!" SIN prefijo ni sufijo (excepción Pr3.pdf §3).
-                    // Según Tema 3 diap. 28, INFORM no exige acuse de recibo: la misión termina limpiamente aquí.
+                    // "HoHoHo!" se envía sin marco de idioma y cierra la misión sin esperar CANCEL
                     ACLMessage cheer = msg.createReply(ACLMessage.INFORM);
                     cheer.setContent(RescueProtocol.SANTA_FINAL_CHEER);
                     AclLogger.logSend(getLocalName(), cheer);

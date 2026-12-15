@@ -7,11 +7,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.Iterator;
 import java.util.concurrent.CopyOnWriteArrayList;
 
-/**
- * Trazador centralizado de mensajes FIPA ACL: imprime en consola la secuencia completa
- * (incluyendo {@code protocol}, {@code reply-with} e {@code in-reply-to} para verificar
- * el encadenamiento de conversaciones con {@code createReply()}) y notifica a la GUI Swing.
- */
+// Trazador de mensajes FIPA ACL: registra cada envío/recepción en consola y en la GUI.
 public final class AclLogger {
 
     public interface Listener {

@@ -1,10 +1,6 @@
 package com.mycompany.agentesp3.model.grid;
 
-/**
- * Acciones físicas de movimiento cardinal en el entorno Grid 2D de DBA Lab.
- * - (0, 0) es la esquina superior izquierda.
- * - X crece hacia el Este (dx=+1), Y crece hacia el Sur (dy=+1).
- */
+// Movimientos cardinales en el grid ((0,0) arriba-izquierda; X crece al Este, Y al Sur).
 public enum GridAction {
 
     MOVE_NORTH("grid.move.north", 0, -1),
